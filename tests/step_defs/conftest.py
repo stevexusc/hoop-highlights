@@ -16,6 +16,12 @@ def given_game_video(ctx, game_video):
     ctx["video"] = game_video
 
 
+@given(parsers.parse("a synthetic game video with crowd-noise bursts at {t1:g} and {t2:g} seconds"))
+def given_burst_video(ctx, burst_video, t1, t2):
+    ctx["video"] = burst_video
+    ctx["burst_times"] = [t1, t2]
+
+
 @given("a placeholder video file")
 def given_placeholder_video(ctx):
     fake = ctx["tmp"] / "fake.mp4"
@@ -131,6 +137,22 @@ def when_confirm(ctx, invoke, first, second):
     _record(ctx, "confirm", invoke(argv))
 
 
+@when("I confirm all clips")
+def when_confirm_all(ctx, invoke):
+    _record(ctx, "confirm", invoke(["confirm", "--workdir", ctx["workdir"], "--keep", "all"]))
+
+
+@when(parsers.parse("I confirm clips {first:d} through {last:d}"))
+def when_confirm_range(ctx, invoke, first, last):
+    argv = ["confirm", "--workdir", ctx["workdir"], "--keep", f"{first}-{last}"]
+    _record(ctx, "confirm", invoke(argv))
+
+
+@when("I run status")
+def when_status(ctx, invoke):
+    _record(ctx, "status", invoke(["status", "--workdir", ctx["workdir"]]))
+
+
 @when("I run assemble")
 def when_assemble(ctx, invoke):
     ctx["reel"] = ctx["tmp"] / "reel.mp4"
@@ -203,6 +225,25 @@ def then_reel_duration(ctx):
     expected = sum(probe_duration(c) for c in clips)
     actual = probe_duration(ctx["reel"])
     assert abs(actual - expected) < 1.0, f"reel {actual:.2f}s vs clips total {expected:.2f}s"
+
+
+@then(parsers.parse("each candidate event is within {tolerance:g} seconds of a known burst"))
+def then_events_near_bursts(ctx, tolerance):
+    from hoopclips.events import load_events
+
+    events = load_events(ctx["workdir"] / "candidates.json")
+    for event in events:
+        nearest = min(abs(event.t - burst) for burst in ctx["burst_times"])
+        assert nearest <= tolerance, (
+            f"event at t={event.t:.2f}s is {nearest:.2f}s from the nearest burst "
+            f"{ctx['burst_times']}"
+        )
+
+
+@then(parsers.parse('the output mentions "{text}"'))
+def then_output_mentions(ctx, text):
+    code, out, err = ctx["last"]
+    assert text.lower() in (out + err).lower(), f"{text!r} not in output: {(out + err)!r}"
 
 
 @then(parsers.parse('the error output mentions "{text}"'))
