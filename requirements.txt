@@ -1,0 +1,3 @@
+# Test dependencies (runtime is stdlib-only; ffmpeg is an external binary dependency)
+pytest==9.0.3
+pytest-bdd==8.1.0

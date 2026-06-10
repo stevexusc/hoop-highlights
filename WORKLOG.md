@@ -18,3 +18,13 @@ Build journal. Newest entries at the bottom. Real command output only — no the
 - Decision: argparse over click — keeps runtime deps stdlib-only; only test deps get installed.
 - Decision: confirm step = filesystem convention (review/ → confirmed/) + a thin `confirm`
   subcommand; no UI built. Rationale in ARCHITECTURE.md.
+
+## 2026-06-11 03:48 — M2: BDD red
+
+- venv + pytest 9.0.3 / pytest-bdd 8.1.0 pinned in requirements.txt; `pip install -e .`.
+- 3 feature files (11 scenarios): detect_and_cut (4), confirm_and_assemble (2), failure_paths (5).
+- Step defs shared in tests/step_defs/conftest.py; CLI exercised in-process via cli.main(argv).
+- Synthetic 12 s fixture video (testsrc+sine) generated per session; ffmpeg-free scenarios use a
+  placeholder file so input-validation paths run even without ffmpeg.
+- Red verified against stub package: `11 failed in 0.45s` — failures are NotImplementedError
+  from the stubs, i.e. behavioral red, not collection errors.
