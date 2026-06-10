@@ -40,3 +40,51 @@ Build journal. Newest entries at the bottom. Real command output only — no the
   + workdir conventions), so M3/M4/M5 are one commit rather than three. Red was verified
   for all 11 scenarios beforehand (see M2 entry).
 - Suite result (full, real output): `11 passed in 1.30s` on first complete run.
+
+## 2026-06-11 04:00 — M6: end-to-end demo + final verification
+
+- E2E via the installed `hoopclips` CLI on a fresh 60 s synthetic game (640x360) with a
+  scorebook CSV (4 events incl. mm:ss times). Real output:
+
+  ```
+  detected 4 candidate event(s)
+  cut 4 candidate clip(s) into demo/out/review
+  confirmed 3 clip(s) → demo/out/confirmed
+  assembled 3 clip(s) → demo/reel.mp4
+  reel duration (ffprobe): 24.023220 s   # 3 clips x (5s pre + 3s post) = 24 s ✓
+  ```
+
+  The unconfirmed clip (clip_002) correctly stayed in review/ — the human-confirm step
+  works as the attribution filter.
+- demo/makes.csv kept in git as a sample input; videos and out/ are gitignored.
+
+- Final full suite run (real output):
+
+  ```
+  ============================= test session starts ==============================
+  platform darwin -- Python 3.14.4, pytest-9.0.3, pluggy-1.6.0
+  rootdir: /Users/stevex/work/demo/hoop-highlights
+  configfile: pyproject.toml
+  testpaths: tests
+  plugins: bdd-8.1.0
+  collected 11 items
+
+  tests/step_defs/test_confirm_and_assemble.py ..                          [ 18%]
+  tests/step_defs/test_detect_and_cut.py ....                              [ 54%]
+  tests/step_defs/test_failure_paths.py .....                              [100%]
+
+  ============================== 11 passed in 1.33s ==============================
+  ```
+
+- Docs reviewed against the build: PLAN/ARCHITECTURE/README match what was built; the only
+  plan deviation (single green commit for M3–M5 instead of three) is recorded in the M3–M5
+  entry. Extension points deliberately NOT built: rim-ROI CV detector, scorebug-OCR detector,
+  Gemini chunking/verify-pass, reel polish (music/transitions) — all documented in
+  ARCHITECTURE.md with research citations.
+
+## Done
+
+DONE criteria check: README ✓, docs/PLAN.md ✓, docs/ARCHITECTURE.md ✓, WORKLOG.md ✓ (this
+file), 3 .feature files / 11 scenarios all passing ✓ (output above), CLI demonstrated
+end-to-end on synthetic video via the manual detector ✓, clean local git history ✓, no
+remote ✓.
