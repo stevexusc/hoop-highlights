@@ -32,8 +32,15 @@ GEMINI_API_KEY=... hoopclips detect --video game.mp4 --detector gemini --workdir
 # 2. Cut padded candidate clips (default 8 s pre-roll, 4 s post-roll)
 hoopclips cut --video game.mp4 --workdir out/
 
+# (or fully automatic, zero setup: audio-peak detection — crowd noise marks the moments)
+hoopclips detect --video game.mp4 --detector audio --workdir out/
+
+# 2.5 Check where you're up to at any point
+hoopclips status --workdir out/
+
 # 3. Confirm: review out/review/ in QuickLook; keep clips that show YOUR player
-hoopclips confirm --workdir out/ --keep 1,3,7        # or drag files to out/confirmed/
+hoopclips confirm --workdir out/ --keep 1,3-5,7      # indices, ranges, or 'all'
+#   ...or just drag keeper files to out/confirmed/
 
 # 4. Assemble the reel (chronological order)
 hoopclips assemble --workdir out/ --out reel.mp4
@@ -56,6 +63,7 @@ time,note
 | name | what it does |
 |---|---|
 | `manual` | timestamps from CSV/JSON — always works, no dependencies |
+| `audio` | **fully automatic**: finds sustained loudness peaks (crowd cheers, buzzer) from the video's own audio via ffmpeg — no ML, no network. Over-generates by design; the confirm step filters. |
 | `gemini` | Gemini video understanding finds made baskets; needs `GEMINI_API_KEY`. ⚠️ Use a **paid-tier** key for youth footage — the free tier may train on uploads. |
 | `stub` | fixed events, for tests |
 

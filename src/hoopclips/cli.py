@@ -31,11 +31,15 @@ def _build_parser() -> argparse.ArgumentParser:
 
     confirm = sub.add_parser("confirm", help="move keeper clips to <workdir>/confirmed/")
     confirm.add_argument("--workdir", required=True, type=Path)
-    confirm.add_argument("--keep", required=True, help="comma-separated clip indices, e.g. 1,3,7")
+    confirm.add_argument("--keep", required=True,
+                         help="clip indices, ranges, or 'all' — e.g. 1,3-5,7 or all")
 
     assemble = sub.add_parser("assemble", help="concat confirmed clips into the final reel")
     assemble.add_argument("--workdir", required=True, type=Path)
     assemble.add_argument("--out", required=True, type=Path)
+
+    status = sub.add_parser("status", help="show pipeline progress and the next step")
+    status.add_argument("--workdir", required=True, type=Path)
 
     run = sub.add_parser("run", help="detect + cut in one step")
     run.add_argument("--video", required=True, type=Path)
@@ -61,10 +65,11 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "cut":
             pipeline.cut(args.video, args.workdir, pre=args.pre, post=args.post)
         elif args.command == "confirm":
-            keep = [int(part) for part in args.keep.split(",") if part.strip()]
-            pipeline.confirm(args.workdir, keep)
+            pipeline.confirm(args.workdir, args.keep)
         elif args.command == "assemble":
             pipeline.assemble(args.workdir, args.out)
+        elif args.command == "status":
+            pipeline.status(args.workdir)
         elif args.command == "run":
             events = pipeline.detect(args.video, args.detector, args.workdir, **_detect_options(args))
             print(f"detected {len(events)} candidate event(s)")

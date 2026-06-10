@@ -63,13 +63,43 @@ def cut(video: Path, workdir: Path, pre: float = 8.0, post: float = 4.0) -> list
     return clips
 
 
-def confirm(workdir: Path, keep: list[int]) -> list[Path]:
+def _parse_keep(spec: str, available: list[int]) -> list[int]:
+    """Parse a keep spec: 'all', single indices, and ranges — e.g. '1-3,5'."""
+    spec = spec.strip().lower()
+    if spec == "all":
+        return available
+    indices: list[int] = []
+    for token in spec.split(","):
+        token = token.strip()
+        if not token:
+            continue
+        if "-" in token:
+            low, _, high = token.partition("-")
+            try:
+                start, end = int(low), int(high)
+            except ValueError:
+                raise PipelineError(f"bad --keep range {token!r} — expected e.g. 1-3") from None
+            if end < start:
+                raise PipelineError(f"bad --keep range {token!r} — end before start")
+            indices.extend(range(start, end + 1))
+        else:
+            try:
+                indices.append(int(token))
+            except ValueError:
+                raise PipelineError(
+                    f"bad --keep value {token!r} — use indices, ranges or 'all' (e.g. 1,3-5)"
+                ) from None
+    return indices
+
+
+def confirm(workdir: Path, keep_spec: str) -> list[Path]:
     workdir = Path(workdir)
     review = workdir / "review"
     available = sorted(review.glob("clip_*.mp4")) if review.exists() else []
     if not available:
         raise PipelineError(f"no clips in {review} — run cut first")
     by_index = {int(p.name.split("_")[1]): p for p in available}
+    keep = _parse_keep(keep_spec, sorted(by_index))
     confirmed_dir = workdir / "confirmed"
     confirmed_dir.mkdir(parents=True, exist_ok=True)
     moved: list[Path] = []
@@ -84,6 +114,28 @@ def confirm(workdir: Path, keep: list[int]) -> list[Path]:
         moved.append(target)
     print(f"confirmed {len(moved)} clip(s) → {confirmed_dir}")
     return moved
+
+
+def status(workdir: Path) -> None:
+    """Report pipeline progress from the workdir state and suggest the next step."""
+    workdir = Path(workdir)
+    candidates = workdir / "candidates.json"
+    n_candidates = len(load_events(candidates)) if candidates.exists() else 0
+    n_review = len(list((workdir / "review").glob("clip_*.mp4")))
+    n_confirmed = len(list((workdir / "confirmed").glob("clip_*.mp4")))
+
+    print(f"workdir: {workdir}")
+    print(f"  {n_candidates} candidate event(s) detected")
+    print(f"  {n_review} clip(s) awaiting review")
+    print(f"  {n_confirmed} confirmed clip(s)")
+    if n_candidates == 0:
+        print("next: hoopclips detect --video <game.mp4> --detector manual|audio|gemini ...")
+    elif n_review == 0 and n_confirmed == 0:
+        print("next: hoopclips cut --video <game.mp4> --workdir ...")
+    elif n_confirmed == 0:
+        print("next: review the clips, then hoopclips confirm --keep 1,3-5|all")
+    else:
+        print("next: hoopclips assemble --out reel.mp4 (or confirm more clips)")
 
 
 def assemble(workdir: Path, out: Path) -> Path:

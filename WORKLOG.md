@@ -88,3 +88,29 @@ DONE criteria check: README ✓, docs/PLAN.md ✓, docs/ARCHITECTURE.md ✓, WOR
 file), 3 .feature files / 11 scenarios all passing ✓ (output above), CLI demonstrated
 end-to-end on synthetic video via the manual detector ✓, clean local git history ✓, no
 remote ✓.
+
+## 2026-06-11 — Improvement round (user goal: "try your best to improve it")
+
+Three improvements, BDD-first (red commit, then green):
+
+1. **`audio` detector — first fully automatic detector, zero new deps.** Research basis:
+   audio energy spikes are the cheapest automatic detection signal. ffmpeg `astats` RMS
+   timeline (0.1 s windows) → peaks ≥ median + 12 dB → loudest window per group →
+   8 s cooldown merge (research's dedupe pattern). Verified on a synthetic burst video:
+   bursts at 7–8 s and 19–20 s detected at t=7.4 s and t=19.3 s (real output below).
+2. **Confirm UX**: `--keep` now accepts ranges and `all` (e.g. `1,3-5,7`), parsed in
+   pipeline with clear errors for malformed specs.
+3. **`status` subcommand**: reads workdir state, reports candidates/review/confirmed
+   counts and suggests the next command.
+
+Live demo output (audio detector, fully automatic):
+
+```
+detected 2 candidate event(s)
+cut 2 candidate clip(s) into demo/audio_out/review
+  t=7.4s conf=1.00 audio peak -21.1 dB (median -51.5 dB)
+  t=19.3s conf=1.00 audio peak -21.1 dB (median -51.5 dB)
+```
+
+Suite: 17 scenarios (was 11), red verified first (`6 failed, 11 passed`), then
+`17 passed in 2.61s`. README + ARCHITECTURE updated to match.

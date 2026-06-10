@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "events": [
+    {
+      "t": 7.4,
+      "label": "made_basket",
+      "confidence": 1.0,
+      "source": "audio",
+      "note": "audio peak -21.1 dB (median -51.5 dB)"
+    },
+    {
+      "t": 19.3,
+      "label": "made_basket",
+      "confidence": 1.0,
+      "source": "audio",
+      "note": "audio peak -21.1 dB (median -51.5 dB)"
+    }
+  ]
+}

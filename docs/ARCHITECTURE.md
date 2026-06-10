@@ -37,7 +37,9 @@ src/hoopclips/
 ```
 
 The confirm step is intentionally a **file-move convention**: a human can review clips in
-Finder/QuickLook and drag keepers to `confirmed/`, or use `hoopclips confirm --keep 1,3,5`.
+Finder/QuickLook and drag keepers to `confirmed/`, or use `hoopclips confirm --keep 1,3-5,7`
+(indices, ranges, or `all`). `hoopclips status` reads the same workdir state and reports
+progress plus the suggested next command.
 No UI to build or maintain; the filesystem is the UI. (Research: candidate volume is ~25–70
 clips/game → minutes of review.)
 
@@ -63,6 +65,11 @@ class Detector(Protocol):
   the integration point for the research's "scorekeeper sync" model (Glory League): any stat
   app that exports timestamps feeds this detector.
 - **stub** — fixed events; keeps the test suite independent of ML and network.
+- **audio** — fully automatic, ffmpeg-only (research: audio spikes are the cheapest
+  detection signal). Extracts an RMS-loudness timeline (0.1 s windows, `astats`), flags
+  groups of windows ≥ median + 12 dB, takes each group's loudest window as the event, and
+  merges peaks closer than 8 s (the research's cooldown pattern). Over-generates on
+  real footage by design — high recall, precision comes from the human confirm step.
 - **gemini** — implements the research's "Gemini-only" pipeline shape: upload via File API,
   ask for made-basket timestamps as JSON, parse. Gated on `GEMINI_API_KEY`; raises
   `DetectorUnavailableError` with guidance otherwise. **Privacy (research finding): the free
