@@ -29,6 +29,16 @@ def given_placeholder_video(ctx):
     ctx["video"] = fake
 
 
+@given("a synthetic players video with a red player and a blue player")
+def given_players_video(ctx, players_video):
+    ctx["video"] = players_video
+
+
+@given("a synthetic players video where the red player leaves at halftime")
+def given_halftime_video(ctx, halftime_video):
+    ctx["video"] = halftime_video
+
+
 # --- Given: timestamp files --------------------------------------------------
 
 @given(parsers.parse("a manual timestamp file listing {n:d} made baskets"))
@@ -85,6 +95,30 @@ def given_candidates_file(ctx, n):
 
     events = [CandidateEvent(t=2.0 + i, source="stub") for i in range(n)]
     save_events(events, ctx["workdir"] / "candidates.json")
+
+
+@given(parsers.parse("a candidates file with events at {t1:g} and {t2:g} seconds"))
+def given_candidates_at(ctx, t1, t2):
+    from hoopclips.events import CandidateEvent, save_events
+
+    events = [CandidateEvent(t=t, source="stub") for t in (t1, t2)]
+    save_events(events, ctx["workdir"] / "candidates.json")
+
+
+@given("a scanned player roster")
+def given_scanned_roster(ctx, invoke):
+    code, out, err = invoke(
+        ["players", "--video", ctx["video"], "--workdir", ctx["workdir"]]
+    )
+    assert code == 0, f"precondition: players scan must succeed; stderr: {err}"
+
+
+@given(parsers.parse("the {color:w} player is picked"))
+def given_player_picked(ctx, invoke, color):
+    code, out, err = invoke(
+        ["pick", "--workdir", ctx["workdir"], "--player", color]
+    )
+    assert code == 0, f"precondition: pick must succeed; stderr: {err}"
 
 
 # --- Given: environment ------------------------------------------------------
@@ -151,6 +185,50 @@ def when_confirm_range(ctx, invoke, first, last):
 @when("I run status")
 def when_status(ctx, invoke):
     _record(ctx, "status", invoke(["status", "--workdir", ctx["workdir"]]))
+
+
+@when(parsers.parse("I run detect with the audio detector and {seg:g} second segments"))
+def when_detect_segmented(ctx, invoke, seg):
+    argv = ["detect", "--video", ctx["video"], "--detector", "audio",
+            "--workdir", ctx["workdir"], "--segment-seconds", seg]
+    _record(ctx, "detect", invoke(argv))
+
+
+@when(parsers.parse("I run detect with the audio detector and {seg:g} second segments again"))
+def when_detect_segmented_again(ctx, invoke, seg):
+    when_detect_segmented(ctx, invoke, seg)
+
+
+@when(parsers.parse("I run detect with the audio detector from {start:g} to {end:g} seconds"))
+def when_detect_audio_window(ctx, invoke, start, end):
+    argv = ["detect", "--video", ctx["video"], "--detector", "audio",
+            "--workdir", ctx["workdir"], "--start", start, "--end", end]
+    _record(ctx, "detect", invoke(argv))
+
+
+@when(parsers.parse("I run detect with the manual detector from {start:g} to {end:g} seconds"))
+def when_detect_manual_window(ctx, invoke, start, end):
+    argv = ["detect", "--video", ctx["video"], "--detector", "manual",
+            "--timestamps", ctx["timestamps"], "--workdir", ctx["workdir"],
+            "--start", start, "--end", end]
+    _record(ctx, "detect", invoke(argv))
+
+
+@when("I run players scan")
+def when_players_scan(ctx, invoke):
+    argv = ["players", "--video", ctx["video"], "--workdir", ctx["workdir"]]
+    _record(ctx, "players", invoke(argv))
+
+
+@when(parsers.parse('I pick the "{key}" player'))
+def when_pick(ctx, invoke, key):
+    _record(ctx, "pick", invoke(["pick", "--workdir", ctx["workdir"], "--player", key]))
+
+
+@when("I run rank")
+def when_rank(ctx, invoke):
+    argv = ["rank", "--video", ctx["video"], "--workdir", ctx["workdir"]]
+    _record(ctx, "rank", invoke(argv))
 
 
 @when("I run assemble")
@@ -244,6 +322,59 @@ def then_events_near_bursts(ctx, tolerance):
 def then_output_mentions(ctx, text):
     code, out, err = ctx["last"]
     assert text.lower() in (out + err).lower(), f"{text!r} not in output: {(out + err)!r}"
+
+
+def _load_roster(ctx) -> dict:
+    import json
+
+    path = ctx["workdir"] / "players.json"
+    assert path.exists(), f"no players.json in {ctx['workdir']}"
+    return json.loads(path.read_text())
+
+
+@then(parsers.parse("the roster lists {n:d} players"))
+def then_roster_count(ctx, n):
+    roster = _load_roster(ctx)
+    found = [(p["id"], p["color"]) for p in roster["players"]]
+    assert len(found) == n, f"expected {n} roster players, got {found}"
+
+
+@then(parsers.parse("each roster player has at least {n:d} thumbnail"))
+def then_roster_thumbnails(ctx, n):
+    roster = _load_roster(ctx)
+    for player in roster["players"]:
+        thumbs = [ctx["workdir"] / t for t in player["thumbnails"]]
+        existing = [t for t in thumbs if t.exists() and t.stat().st_size > 0]
+        assert len(existing) >= n, (
+            f"player {player['id']} ({player['color']}) has {len(existing)} "
+            f"thumbnails, wanted >= {n}"
+        )
+
+
+@then(parsers.parse('the roster selection is "{color}"'))
+def then_roster_selection(ctx, color):
+    roster = _load_roster(ctx)
+    selected = roster.get("selected")
+    assert selected, "no player selected in players.json"
+    by_id = {p["id"]: p for p in roster["players"]}
+    assert by_id[selected]["color"] == color, (
+        f"selected {selected} is {by_id[selected]['color']!r}, wanted {color!r}"
+    )
+
+
+@then(parsers.parse('the ranking marks event {idx:d} as "{verdict}"'))
+def then_ranking_verdict(ctx, idx, verdict):
+    import json
+
+    path = ctx["workdir"] / "ranking.json"
+    assert path.exists(), f"no ranking.json in {ctx['workdir']}"
+    ranking = json.loads(path.read_text())
+    by_index = {entry["index"]: entry for entry in ranking["events"]}
+    assert idx in by_index, f"no ranked event with index {idx}: {sorted(by_index)}"
+    actual = by_index[idx]["verdict"]
+    assert actual == verdict, (
+        f"event {idx} verdict {actual!r} (score {by_index[idx]['score']}), wanted {verdict!r}"
+    )
 
 
 @then(parsers.parse('the error output mentions "{text}"'))

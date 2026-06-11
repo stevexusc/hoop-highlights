@@ -66,3 +66,61 @@ ingest mp4 → detect (pluggable) → cut padded clips into review/ → human co
 - Synthetic fixture videos generated with ffmpeg (testsrc + sine audio, ~12 s) — no real footage.
 - Scenarios that don't need ffmpeg (input validation, detector registry, gemini gating) run even
   if ffmpeg is absent; ffmpeg-dependent scenarios skip with a clear reason when it's missing.
+
+## Round 3 — large videos, player pick, benchmark (2026-06-11)
+
+User goals: (1) real games are 100 MB – 5 GB files — design how the pipeline accesses
+them; (2) identify players in the video and let the user pick whose highlights to
+produce; (3) verify on the real `demo/game_long.mp4`; (4) a benchmark so improvement
+is measurable; (5) keep the existing architecture and patterns.
+
+### 1. Large-video access — never decode more than needed
+
+Measured on `game_long.mp4` (500 MB, 1080p30, 6.9 min) before any change: the audio
+detector decoded the **video** stream it never looks at — 11.55 s wall / 79.7 s CPU.
+Audio-only decode of the same file: 1.40 s wall / 2.2 s CPU. The plan:
+
+- Audio detector decodes audio only (`-vn`, explicit `-map 0:a:0`).
+- **Segmented scanning**: the loudness timeline is scanned in `--segment-seconds`
+  windows (default 600) via ffmpeg input seeking; each segment's scan is cached in
+  `<workdir>/cache/audio_scan.json`, keyed by video size+mtime — an interrupted or
+  re-run detect reuses finished segments (resume). Peak analysis runs once over the
+  merged timeline, so the median threshold stays global and segment boundaries add
+  no artifacts.
+- **Window access**: `detect --start/--end` (timecodes ok) confine work to any slice
+  of a long video; manual detector filters to the window, audio detector seeks to it.
+- Cut already input-seeks (`-ss` before `-i`); no stage ever loads the whole file.
+
+### 2. Player roster → pick → rank (research-honest attribution)
+
+Automatic "who scored" attribution remains unsolved (research SOTA ≈ 4.6%) — so the
+machine does what it *can* do reliably on fixed-camera footage and stays a hint:
+
+- `hoopclips players`: sample frame pairs across the video (at candidate times when
+  candidates.json exists), find **moving regions** by frame differencing (pure
+  stdlib on small ffmpeg-extracted PPM frames), cluster their dominant clothing
+  colors → a roster of distinct moving colors with cropped **thumbnail evidence**
+  under `<workdir>/players/`. Filesystem is the UI, as with review/.
+- `hoopclips pick --player p01|red [--name Ava]`: record the selection in players.json.
+- `hoopclips rank`: for each candidate event, sample frames around it and score the
+  picked color's share of moving-region area → ranking.json with
+  likely/unsure/unlikely verdicts and a suggested `confirm --keep` line. The human
+  confirm step remains the precision filter; rank only orders the review.
+- Honest limits (documented): a color roster merges same-colored players; rank is a
+  presence hint, not attribution. Gemini-based roster/verify stays an extension point.
+
+### 3. Benchmark — `benchmarks/run.py`
+
+Stdlib-only script: synthetic accuracy benchmark (burst video with known event times
+→ precision/recall/F1 + wall time), synthetic players benchmark (two moving colored
+boxes → roster found, rank verdicts correct), and real-video benchmark (detect cold /
+detect cached / players / rank / cut timings + counts on `demo/game_long.mp4`).
+Results append to `benchmarks/RESULTS.md` and `benchmarks/results/*.json` with git
+SHA, so any future change is comparable. The pre-change hand-timed baseline is the
+first row.
+
+### Out of scope (deliberate, unchanged rationale)
+
+- ML/Gemini player identification (privacy + the research finding; extension point).
+- Jersey-number OCR; individual separation of same-colored players.
+- GUI — roster thumbnails + CLI pick keep the filesystem-as-UI convention.

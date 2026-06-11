@@ -52,6 +52,46 @@ def burst_video(tmp_path_factory) -> Path:
     return path
 
 
+def _two_box_video(tmp_path_factory, name: str, red_enable: str) -> Path:
+    """20-second video: static dark-green court with two moving 'players' — a red box
+    and a blue box. `red_enable` is an ffmpeg timeline expression controlling when the
+    red player is on court (the blue player plays the whole game)."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        pytest.skip("ffmpeg not installed — required to generate the synthetic video fixture")
+    path = tmp_path_factory.mktemp("video") / name
+    filter_complex = (
+        "color=c=0x2e5d3a:s=320x240:r=10:d=20 [bg];"
+        "color=c=0xcc2222:s=48x100:r=10:d=20 [red];"
+        "color=0x2255cc:s=44x80:r=10:d=20 [blue];"
+        f"[bg][red] overlay=x='30+11*t':y=30:enable='{red_enable}' [mid];"
+        "[mid][blue] overlay=x='250-11*t':y=150 [out]"
+    )
+    subprocess.run(
+        [
+            ffmpeg,
+            "-filter_complex", filter_complex,
+            "-map", "[out]",
+            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+            "-loglevel", "error", "-y", str(path),
+        ],
+        check=True,
+    )
+    return path
+
+
+@pytest.fixture(scope="session")
+def players_video(tmp_path_factory) -> Path:
+    """Both 'players' move for the whole 20 seconds."""
+    return _two_box_video(tmp_path_factory, "players.mp4", "1")
+
+
+@pytest.fixture(scope="session")
+def halftime_video(tmp_path_factory) -> Path:
+    """The red player is only on court for the first 10 seconds."""
+    return _two_box_video(tmp_path_factory, "halftime.mp4", "lt(t,10)")
+
+
 @pytest.fixture
 def ctx(tmp_path) -> dict:
     """Mutable per-scenario state shared between steps."""
