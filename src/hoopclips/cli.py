@@ -7,6 +7,19 @@ from pathlib import Path
 
 from hoopclips import __version__, pipeline
 from hoopclips.detectors import DetectorError
+from hoopclips.events import parse_timecode
+
+
+def _add_detect_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--video", required=True, type=Path)
+    parser.add_argument("--detector", default="manual")
+    parser.add_argument("--timestamps", type=Path, help="CSV/JSON file for the manual detector")
+    parser.add_argument("--workdir", required=True, type=Path)
+    parser.add_argument("--segment-seconds", type=float, default=600.0,
+                        help="audio scan segment length; finished segments are cached in "
+                             "<workdir>/cache so re-runs resume (default 600)")
+    parser.add_argument("--start", help="only detect from this time (seconds or mm:ss)")
+    parser.add_argument("--end", help="only detect up to this time (seconds or mm:ss)")
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -18,10 +31,7 @@ def _build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     detect = sub.add_parser("detect", help="find candidate made-basket events")
-    detect.add_argument("--video", required=True, type=Path)
-    detect.add_argument("--detector", default="manual")
-    detect.add_argument("--timestamps", type=Path, help="CSV/JSON file for the manual detector")
-    detect.add_argument("--workdir", required=True, type=Path)
+    _add_detect_arguments(detect)
 
     cut = sub.add_parser("cut", help="cut padded candidate clips into <workdir>/review/")
     cut.add_argument("--video", required=True, type=Path)
@@ -41,11 +51,23 @@ def _build_parser() -> argparse.ArgumentParser:
     status = sub.add_parser("status", help="show pipeline progress and the next step")
     status.add_argument("--workdir", required=True, type=Path)
 
+    players = sub.add_parser(
+        "players", help="scan for distinct moving player colors → roster + thumbnails"
+    )
+    players.add_argument("--video", required=True, type=Path)
+    players.add_argument("--workdir", required=True, type=Path)
+
+    pick = sub.add_parser("pick", help="pick whose highlights to produce (roster id or color)")
+    pick.add_argument("--workdir", required=True, type=Path)
+    pick.add_argument("--player", required=True, help="roster id (p01) or color (red)")
+    pick.add_argument("--name", help="optional display name for the picked player")
+
+    rank = sub.add_parser("rank", help="rank candidate events by the picked player's presence")
+    rank.add_argument("--video", required=True, type=Path)
+    rank.add_argument("--workdir", required=True, type=Path)
+
     run = sub.add_parser("run", help="detect + cut in one step")
-    run.add_argument("--video", required=True, type=Path)
-    run.add_argument("--detector", default="manual")
-    run.add_argument("--timestamps", type=Path)
-    run.add_argument("--workdir", required=True, type=Path)
+    _add_detect_arguments(run)
     run.add_argument("--pre", type=float, default=8.0)
     run.add_argument("--post", type=float, default=4.0)
 
@@ -53,7 +75,14 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _detect_options(args: argparse.Namespace) -> dict:
-    return {"timestamps": args.timestamps} if args.timestamps else {}
+    options: dict = {"segment_seconds": args.segment_seconds}
+    if args.timestamps:
+        options["timestamps"] = args.timestamps
+    if args.start is not None:
+        options["start"] = parse_timecode(args.start)
+    if args.end is not None:
+        options["end"] = parse_timecode(args.end)
+    return options
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -70,6 +99,12 @@ def main(argv: list[str] | None = None) -> int:
             pipeline.assemble(args.workdir, args.out)
         elif args.command == "status":
             pipeline.status(args.workdir)
+        elif args.command == "players":
+            pipeline.players_scan(args.video, args.workdir)
+        elif args.command == "pick":
+            pipeline.pick(args.workdir, args.player, name=args.name)
+        elif args.command == "rank":
+            pipeline.rank(args.video, args.workdir)
         elif args.command == "run":
             events = pipeline.detect(args.video, args.detector, args.workdir, **_detect_options(args))
             print(f"detected {len(events)} candidate event(s)")

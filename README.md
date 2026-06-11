@@ -9,6 +9,8 @@ ones show the target player**. hoopclips implements exactly that loop:
 
 ```
 game.mp4 ──detect──▶ candidates.json ──cut──▶ review/*.mp4 ──(human confirms)──▶ confirmed/ ──assemble──▶ reel.mp4
+            │                                      ▲
+            └─players──▶ roster ──pick──▶ rank ────┘   (optional: order the review by YOUR player's presence)
 ```
 
 ## Install
@@ -38,6 +40,12 @@ hoopclips detect --video game.mp4 --detector audio --workdir out/
 # 2.5 Check where you're up to at any point
 hoopclips status --workdir out/
 
+# (optional) 2.6 Player pick: scan for the distinct moving clothing colors, check the
+# thumbnail evidence in out/players/, pick yours, and rank the candidates by presence.
+hoopclips players --video game.mp4 --workdir out/
+hoopclips pick --workdir out/ --player p01           # or by color: --player blue
+hoopclips rank --video game.mp4 --workdir out/       # → likely/unsure/unlikely + suggested --keep
+
 # 3. Confirm: review out/review/ in QuickLook; keep clips that show YOUR player
 hoopclips confirm --workdir out/ --keep 1,3-5,7      # indices, ranges, or 'all'
 #   ...or just drag keeper files to out/confirmed/
@@ -48,6 +56,30 @@ hoopclips assemble --workdir out/ --out reel.mp4
 # detect+cut in one step:
 hoopclips run --video game.mp4 --detector manual --timestamps makes.csv --workdir out/
 ```
+
+## Large videos (real games are 100 MB – 5 GB)
+
+No stage ever loads the whole file: cut input-seeks, and the audio detector decodes the
+**audio stream only** (8× faster wall-clock on a 500 MB 1080p file), scanning in segments
+whose results are cached in `out/cache/` — an interrupted or repeated detect resumes
+instead of rescanning.
+
+```bash
+# scan in 10-min segments (default 600 s); re-running reuses finished segments
+hoopclips detect --video game.mp4 --detector audio --workdir out/ --segment-seconds 600
+
+# only look at part of the game (seconds or mm:ss) — works for audio and manual detectors
+hoopclips detect --video game.mp4 --detector audio --workdir out/ --start 12:00 --end 24:00
+```
+
+## Player pick (research-honest)
+
+Automatic "who scored" attribution is unsolved (research SOTA ≈ 4.6 %), so the machine does
+what it *can* do on fixed-camera footage: `players` finds the distinct **moving clothing
+colors** (frame differencing, pure stdlib) and saves cropped thumbnail evidence to
+`out/players/`; you `pick` yours; `rank` scores each candidate event by that color's share
+of motion and suggests a `confirm --keep` line. A color roster merges same-colored players
+and rank is a presence hint, not attribution — the confirm step stays the precision filter.
 
 `makes.csv` example:
 
@@ -83,7 +115,8 @@ documented extension points — see `docs/ARCHITECTURE.md`.
 
 ```bash
 source .venv/bin/activate
-pytest          # BDD suite — features/ holds the .feature specs
+pytest                     # BDD suite — features/ holds the .feature specs
+python benchmarks/run.py   # accuracy + timing benchmark; appends to benchmarks/RESULTS.md
 ```
 
 Docs: `docs/PLAN.md` (scope/milestones), `docs/ARCHITECTURE.md` (design + extension points),

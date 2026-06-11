@@ -15,14 +15,16 @@ minutes of effort).
 ```
 src/hoopclips/
 ├── __init__.py          # version
-├── cli.py               # argparse CLI: detect | cut | confirm | assemble | run
+├── cli.py               # argparse CLI: detect | cut | confirm | assemble | status | players | pick | rank | run
 ├── events.py            # CandidateEvent dataclass + candidates.json (de)serialization
 ├── pipeline.py          # stage orchestration + workdir layout
-├── ffmpeg.py            # ffmpeg/ffprobe discovery, probe, re-encode cut, concat
+├── ffmpeg.py            # ffmpeg/ffprobe discovery, probe, frame extract/crop, re-encode cut, concat
+├── players.py           # moving-color roster, pick, presence rank (pure stdlib over PPM frames)
 └── detectors/
     ├── __init__.py      # registry: get_detector(name), DetectorError types
     ├── manual.py        # CSV/JSON timestamp file → events (no ML deps)
     ├── stub.py          # deterministic events for tests
+    ├── audio.py         # loudness-peak detector: audio-only decode, segmented + cached scan
     └── gemini.py        # Gemini video-understanding detector, gated on GEMINI_API_KEY
 ```
 
@@ -32,6 +34,11 @@ src/hoopclips/
 <workdir>/
 ├── candidates.json      # detect output: list of CandidateEvent
 ├── clips.json           # cut output: clip filename → event mapping
+├── cache/
+│   └── audio_scan.json  # per-segment loudness timelines, keyed by video size+mtime (resume)
+├── players.json         # players output: roster of moving colors + the picked player
+├── players/             # thumbnail evidence: p01_blue.png ... (human checks these to pick)
+├── ranking.json         # rank output: per-event likely/unsure/unlikely + score
 ├── review/              # cut output: clip_001_t12.0.mp4 ... (all candidates)
 └── confirmed/           # human-selected keepers (moved here by `confirm` or by hand)
 ```
@@ -70,6 +77,16 @@ class Detector(Protocol):
   groups of windows ≥ median + 12 dB, takes each group's loudest window as the event, and
   merges peaks closer than 8 s (the research's cooldown pattern). Over-generates on
   real footage by design — high recall, precision comes from the human confirm step.
+  **Large-video access (round 3):** decodes the audio stream only (`-vn -map 0:a:0` —
+  measured 11.55 s → 1.7 s wall on a 524 MB 1080p file), scans in `--segment-seconds`
+  windows via ffmpeg input seeking, and caches each finished segment's timeline in
+  `<workdir>/cache/audio_scan.json` keyed by video size+mtime, so interrupted/repeated
+  runs resume. Peak analysis runs once over the merged timeline, so the median threshold
+  stays global and segment boundaries add no artifacts. `--start/--end` (seconds or
+  timecodes) confine the scan to any window; the manual detector filters its timestamps
+  to the same window. Known sensitivity: events whose gap is *near* the 8 s cooldown can
+  merge or split when window alignment shifts (seek phase) — observed as 20→19 events on
+  the demo file, a borderline pair 9.3 s apart; harmless because confirm filters anyway.
 - **gemini** — implements the research's "Gemini-only" pipeline shape: upload via File API,
   ask for made-basket timestamps as JSON, parse. Gated on `GEMINI_API_KEY`; raises
   `DetectorUnavailableError` with guidance otherwise. **Privacy (research finding): the free
@@ -87,6 +104,29 @@ class Detector(Protocol):
 - **scorebug-ocr** — ScoreSight (MIT) + ~30-line score-change wrapper for livestream
   recordings; score delta gives event type (+1/+2/+3) and team for free. Pad cuts ~12 s
   backwards (manual scorebugs lag the basket).
+
+## Player roster → pick → rank (`players.py`, round 3)
+
+Attribution stays unsolved (research SOTA ≈ 4.6 %), so the machine only claims what it can
+deliver on fixed-camera footage and the output is explicitly a *hint*:
+
+- **players** samples frame pairs (at candidate event times when `candidates.json` exists,
+  else uniformly), finds moving pixels by frame differencing over small ffmpeg-extracted
+  PPM frames (160 px wide, pure stdlib parsing — no PIL/numpy), names each moving pixel's
+  color by hue bucket, and drops the frame's dominant color (the court — uncovered
+  background registers as motion too). Colors with ≥ 5 % of total motion become roster
+  entries `p01, p02, …` with a cropped full-resolution thumbnail saved under
+  `<workdir>/players/` — the filesystem is the UI, as with `review/`.
+- **pick** records the selection (`--player p01` or `--player blue`) in `players.json`;
+  unknown keys fail with the available roster listed.
+- **rank** samples pairs at −1/0/+1 s around each candidate event and scores the picked
+  color's share of moving pixels → `ranking.json` with `likely` (≥ 0.20), `unsure`,
+  `unlikely` (≤ 0.05) verdicts and a suggested `confirm --keep` line. Rank orders the
+  review; the human confirm step remains the precision filter.
+
+Honest limits (also in README): a color roster merges same-colored players (a thumbnail's
+bounding box spans *all* movers of that color); rank measures presence, not scoring.
+Gemini-based roster/verify stays an extension point.
 
 ## ffmpeg strategy (research §C1, verified patterns)
 
@@ -117,3 +157,7 @@ codes — keeps the library usable programmatically.
 | Re-encode cuts | Frame accuracy; concat-copy compatibility (research-verified pattern) |
 | Detector = data-in/events-out | Lets manual (today) and CV/Gemini/OCR (later) share the pipeline |
 | Gemini single-request (no chunking) | Demo simplicity; chunking documented as the production fix for timestamp drift |
+| Audio-only decode + segment cache | 524 MB file: 11.55 s → 1.7 s cold, 0.06 s cached; resume survives interruption |
+| Color roster, not identity | Attribution is unsolved; moving-color clusters + thumbnails are what frame differencing can honestly deliver |
+| Rank = presence hint | Orders the review queue; never auto-confirms — precision stays human |
+| Benchmark appends, never overwrites | `benchmarks/RESULTS.md` + per-run JSON with git SHA make every change comparable |

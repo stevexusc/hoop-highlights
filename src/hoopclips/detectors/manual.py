@@ -23,9 +23,13 @@ class ManualDetector:
         path = Path(timestamps)
         if not path.exists():
             raise DetectorError(f"timestamps file not found: {path}")
-        if path.suffix.lower() == ".json":
-            return self._from_json(path)
-        return self._from_csv(path)
+        events = self._from_json(path) if path.suffix.lower() == ".json" else self._from_csv(path)
+        start, end = options.get("start"), options.get("end")
+        if start is not None:
+            events = [e for e in events if e.t >= float(start)]
+        if end is not None:
+            events = [e for e in events if e.t <= float(end)]
+        return events
 
     def _from_csv(self, path: Path) -> list[CandidateEvent]:
         events: list[CandidateEvent] = []

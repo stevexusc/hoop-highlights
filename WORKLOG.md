@@ -114,3 +114,59 @@ cut 2 candidate clip(s) into demo/audio_out/review
 
 Suite: 17 scenarios (was 11), red verified first (`6 failed, 11 passed`), then
 `17 passed in 2.61s`. README + ARCHITECTURE updated to match.
+
+## 2026-06-11 — Round 3: large videos, player pick, benchmark
+
+User goals: real games are 100 MB – 5 GB; identify players and pick whose highlights;
+verify on the real `demo/game_long.mp4`; a benchmark so improvement is measurable.
+Plan in docs/PLAN.md (round 3 section). BDD-first: 9 scenarios red
+(`9 failed, 17 passed` — behavioral red, the subcommands/flags didn't exist), then green:
+
+- **Large-video access**: audio detector decodes audio only (`-vn -map 0:a:0`),
+  scans in `--segment-seconds` windows with per-segment cache in
+  `<workdir>/cache/audio_scan.json` (resume), `--start/--end` window for audio+manual.
+- **players / pick / rank**: moving-color roster via frame differencing on 160 px PPM
+  frames (pure stdlib), thumbnail evidence, presence-based ranking with a suggested
+  `confirm --keep` line. New module `src/hoopclips/players.py`.
+- **benchmarks/run.py**: accuracy (P/R/F1 vs known bursts), players correctness, and
+  real-video timings; appends to benchmarks/RESULTS.md + results/*.json with git SHA.
+
+Suite: `26 passed in 7.46s` on first complete run after implementation.
+
+Benchmark (real output, vs hand-timed pre-change baseline on the same 524 MB file):
+
+```
+accuracy  P/R/F1 1.0/1.0/1.0   synth detect 0.11 s
+players   roster ['blue','red'] verdicts {1:'likely', 2:'unlikely'} correct=True
+real      detect cold 1.7 s (was 11.55 s — 6.8×), cached 0.06 s,
+          players 5.18 s, rank 11.14 s, cut 4.31 s (3 clips)
+```
+
+E2E on `demo/game_long.mp4` (1080p30, 6.9 min) via the installed CLI, real output:
+
+```
+$ hoopclips detect --video demo/game_long.mp4 --detector audio --workdir demo/long_out --segment-seconds 60
+scanned 0–60s (1/7 segment(s))  ... scanned 360–412s (7/7 segment(s))
+detected 19 candidate event(s)            # 1.80 s wall
+$ hoopclips detect ... (same again)
+reused 7 cached segment scan(s) from demo/long_out/cache/audio_scan.json
+detected 19 candidate event(s)            # 0.14 s wall
+$ hoopclips players --video demo/game_long.mp4 --workdir demo/long_out
+found 5 moving player color(s) from 19 candidate event time(s):
+  p01  blue 31%  p02  black 29%  p03  orange 24%  p04  red 6%  p05  white 6%
+$ hoopclips pick --workdir demo/long_out --player p01
+picked p01 (blue)
+$ hoopclips rank --video demo/game_long.mp4 --workdir demo/long_out
+  19 events ranked: 14 likely, 5 unsure (blue shares 0.07–0.43)
+suggested: hoopclips confirm --workdir demo/long_out --keep 2,3,4,5,8,9,10,11,13,14,15,16,17,18,19
+$ hoopclips detect ... --start 3:00 --end 5:00      # window access, timecodes
+detected 3 candidate event(s)
+```
+
+Thumbnail evidence verified by eye: `players/p01_blue.png` is a real crop of the gym
+spanning the blue-clad players (wide box — color clusters merge same-colored players,
+the documented limitation).
+
+Honest deviation found while benchmarking: 19 events now vs 20 pre-change on the same
+file. Cause traced: a borderline pair 9.3 s apart (cooldown is 8 s) merges when seek
+phase shifts the RMS window alignment — not a missed burst; recorded in ARCHITECTURE.

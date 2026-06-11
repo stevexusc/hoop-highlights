@@ -7,3 +7,4 @@ out/
 *.mp4
 !fixtures/**/*.mp4
 .DS_Store
+demo/*_out/

@@ -1,10 +1,11 @@
 """Stage orchestration over the on-disk workdir (see docs/ARCHITECTURE.md for the layout)."""
 from __future__ import annotations
 
+import json
 import shutil
 from pathlib import Path
 
-from hoopclips import ffmpeg
+from hoopclips import ffmpeg, players
 from hoopclips.detectors import get_detector
 from hoopclips.events import CandidateEvent, load_events, save_events
 
@@ -18,6 +19,7 @@ def detect(video: Path, detector_name: str, workdir: Path, **options) -> list[Ca
     if not video.exists():
         raise PipelineError(f"video not found: {video}")
     detector = get_detector(detector_name)
+    options.setdefault("cache_dir", Path(workdir) / "cache")
     events = detector.detect(video, **options)
     if not events:
         raise PipelineError(
@@ -136,6 +138,67 @@ def status(workdir: Path) -> None:
         print("next: review the clips, then hoopclips confirm --keep 1,3-5|all")
     else:
         print("next: hoopclips assemble --out reel.mp4 (or confirm more clips)")
+
+
+def players_scan(video: Path, workdir: Path) -> dict:
+    try:
+        roster = players.scan(video, Path(workdir))
+    except players.PlayersError as exc:
+        raise PipelineError(str(exc)) from exc
+    print(f"found {len(roster['players'])} moving player color(s) from {roster['basis']}:")
+    for player in roster["players"]:
+        thumbs = ", ".join(player["thumbnails"]) or "no thumbnail"
+        print(f"  {player['id']}  {player['color']:<7} {player['share'] * 100:4.0f}% of motion — {thumbs}")
+    print(f"check the thumbnails, then: hoopclips pick --workdir {workdir} --player <id|color>")
+    return roster
+
+
+def pick(workdir: Path, key: str, name: str | None = None) -> dict:
+    try:
+        roster = players.pick(Path(workdir), key, name=name)
+    except players.PlayersError as exc:
+        raise PipelineError(str(exc)) from exc
+    selected = next(p for p in roster["players"] if p["id"] == roster["selected"])
+    label = f"{selected['id']} ({selected['color']})"
+    if name:
+        label += f" as {name}"
+    print(f"picked {label}")
+    print(f"next: hoopclips rank --video <game.mp4> --workdir {workdir}")
+    return roster
+
+
+def rank(video: Path, workdir: Path) -> dict:
+    video, workdir = Path(video), Path(workdir)
+    if not video.exists():
+        raise PipelineError(f"video not found: {video}")
+    try:
+        roster = players.load_roster(workdir)
+    except players.PlayersError as exc:
+        raise PipelineError(str(exc)) from exc
+    if not roster.get("selected"):
+        raise PipelineError(
+            f"no player picked — run: hoopclips pick --workdir {workdir} --player <id|color>"
+        )
+    candidates = workdir / "candidates.json"
+    if not candidates.exists():
+        raise PipelineError(f"no candidates.json in {workdir} — run detect first")
+    selected = next(p for p in roster["players"] if p["id"] == roster["selected"])
+    try:
+        ranked = players.rank_events(video, load_events(candidates), selected["color"])
+    except players.PlayersError as exc:
+        raise PipelineError(str(exc)) from exc
+    payload = {"version": 1, "player": selected["id"], "color": selected["color"],
+               "events": ranked}
+    (workdir / "ranking.json").write_text(json.dumps(payload, indent=2) + "\n")
+    for entry in ranked:
+        print(f"  {entry['index']:>2}. t={entry['t']:.1f}s  {entry['verdict']:<8} "
+              f"({selected['color']} motion share {entry['score']:.2f})")
+    likely = [str(e["index"]) for e in ranked if e["verdict"] == "likely"]
+    if likely:
+        print(f"suggested: hoopclips confirm --workdir {workdir} --keep {','.join(likely)}")
+    else:
+        print(f"no likely events — review {workdir / 'review'} and confirm manually")
+    return payload
 
 
 def assemble(workdir: Path, out: Path) -> Path:

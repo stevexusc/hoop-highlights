@@ -60,6 +60,75 @@ def probe_duration(video: Path) -> float:
     return float(proc.stdout.strip())
 
 
+def probe_dimensions(video: Path) -> tuple[int, int]:
+    proc = subprocess.run(
+        [
+            ffprobe_path(), "-v", "error",
+            "-select_streams", "v:0",
+            "-show_entries", "stream=width,height",
+            "-of", "csv=p=0", str(video),
+        ],
+        capture_output=True, text=True,
+    )
+    parts = proc.stdout.strip().split(",")
+    if proc.returncode != 0 or len(parts) != 2:
+        raise FFmpegError(f"could not probe dimensions of {video}: {proc.stderr.strip()[:200]}")
+    return int(parts[0]), int(parts[1])
+
+
+def extract_frame(video: Path, t: float, width: int) -> tuple[int, int, bytes]:
+    """Decode the single frame at `t`, scaled to `width`, as raw RGB bytes (via PPM)."""
+    proc = subprocess.run(
+        [
+            ffmpeg_path(),
+            "-ss", f"{t:.3f}", "-i", str(video),
+            "-frames:v", "1", "-vf", f"scale={width}:-2",
+            "-f", "image2pipe", "-c:v", "ppm",
+            "-loglevel", "error", "-",
+        ],
+        capture_output=True,
+    )
+    if proc.returncode != 0 or not proc.stdout:
+        raise FFmpegError(f"could not extract a frame at t={t:.2f}s from {video}")
+    return _parse_ppm(proc.stdout)
+
+
+def _parse_ppm(data: bytes) -> tuple[int, int, bytes]:
+    pos = 0
+    tokens: list[bytes] = []
+    while len(tokens) < 4 and pos < len(data):
+        while pos < len(data) and data[pos:pos + 1].isspace():
+            pos += 1
+        if data[pos:pos + 1] == b"#":
+            while pos < len(data) and data[pos] != 0x0A:
+                pos += 1
+            continue
+        token_start = pos
+        while pos < len(data) and not data[pos:pos + 1].isspace():
+            pos += 1
+        tokens.append(data[token_start:pos])
+    pos += 1  # the single whitespace byte after maxval
+    if len(tokens) < 4 or tokens[0] != b"P6" or tokens[3] != b"255":
+        raise FFmpegError("unexpected frame format from ffmpeg (not 8-bit binary PPM)")
+    width, height = int(tokens[1]), int(tokens[2])
+    raw = data[pos:pos + width * height * 3]
+    if len(raw) < width * height * 3:
+        raise FFmpegError("truncated PPM frame data from ffmpeg")
+    return width, height, raw
+
+
+def save_frame_crop(video: Path, t: float, x: int, y: int, w: int, h: int, out: Path) -> None:
+    out.parent.mkdir(parents=True, exist_ok=True)
+    _run(
+        [
+            ffmpeg_path(),
+            "-ss", f"{t:.3f}", "-i", str(video),
+            "-frames:v", "1", "-vf", f"crop={w}:{h}:{x}:{y}",
+            "-loglevel", "error", "-y", str(out),
+        ]
+    )
+
+
 def cut_clip(video: Path, start: float, duration: float, out: Path) -> None:
     out.parent.mkdir(parents=True, exist_ok=True)
     _run(
