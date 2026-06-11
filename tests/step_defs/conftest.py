@@ -39,6 +39,11 @@ def given_halftime_video(ctx, halftime_video):
     ctx["video"] = halftime_video
 
 
+@given("a synthetic players video with a red player and a small orange ball")
+def given_ball_video(ctx, ball_video):
+    ctx["video"] = ball_video
+
+
 # --- Given: timestamp files --------------------------------------------------
 
 @given(parsers.parse("a manual timestamp file listing {n:d} made baskets"))
@@ -119,6 +124,21 @@ def given_player_picked(ctx, invoke, color):
         ["pick", "--workdir", ctx["workdir"], "--player", color]
     )
     assert code == 0, f"precondition: pick must succeed; stderr: {err}"
+
+
+@given(parsers.parse('a ranking marking event 1 "{v1}" and event 2 "{v2}"'))
+def given_ranking_file(ctx, v1, v2):
+    import json
+
+    payload = {
+        "version": 1, "player": "p01", "color": "red",
+        "events": [
+            {"index": 1, "t": 3.0, "score": 0.4, "verdict": v1},
+            {"index": 2, "t": 6.0, "score": 0.01, "verdict": v2},
+            {"index": 3, "t": 9.0, "score": 0.1, "verdict": "unsure"},
+        ],
+    }
+    (ctx["workdir"] / "ranking.json").write_text(json.dumps(payload))
 
 
 # --- Given: environment ------------------------------------------------------
@@ -229,6 +249,11 @@ def when_pick(ctx, invoke, key):
 def when_rank(ctx, invoke):
     argv = ["rank", "--video", ctx["video"], "--workdir", ctx["workdir"]]
     _record(ctx, "rank", invoke(argv))
+
+
+@when("I run review")
+def when_review(ctx, invoke):
+    _record(ctx, "review", invoke(["review", "--workdir", ctx["workdir"]]))
 
 
 @when("I run assemble")
@@ -381,3 +406,55 @@ def then_ranking_verdict(ctx, idx, verdict):
 def then_error_mentions(ctx, text):
     code, out, err = ctx["last"]
     assert text.lower() in err.lower(), f"{text!r} not in stderr: {err!r}"
+
+
+def _review_page(ctx) -> str:
+    path = ctx["workdir"] / "review.html"
+    assert path.exists(), f"no review.html in {ctx['workdir']}"
+    return path.read_text()
+
+
+@then("the review page exists")
+def then_review_page_exists(ctx):
+    _review_page(ctx)
+
+
+@then(parsers.parse("the review page references {n:d} clips"))
+def then_review_page_clip_count(ctx, n):
+    page = _review_page(ctx)
+    clips = sorted((ctx["workdir"] / "review").glob("clip_*.mp4"))
+    assert len(clips) == n, f"precondition: expected {n} review clips, found {len(clips)}"
+    missing = [c.name for c in clips if c.name not in page]
+    assert not missing, f"clips not referenced on the review page: {missing}"
+
+
+@then(parsers.parse('the review page mentions "{text}"'))
+def then_review_page_mentions(ctx, text):
+    page = _review_page(ctx)
+    assert text.lower() in page.lower(), f"{text!r} not on the review page"
+
+
+@then("the review page contains the suggested keep command")
+def then_review_page_keep_command(ctx):
+    page = _review_page(ctx)
+    assert "--keep" in page, "no suggested confirm --keep command on the review page"
+
+
+def _roster_entry(ctx, color: str) -> dict:
+    roster = _load_roster(ctx)
+    entry = next((p for p in roster["players"] if p["color"] == color), None)
+    assert entry, f"no {color!r} roster entry: {[p['color'] for p in roster['players']]}"
+    return entry
+
+
+@then(parsers.parse('the "{color}" roster entry has a ball hint'))
+def then_roster_ball_hint(ctx, color):
+    entry = _roster_entry(ctx, color)
+    hint = entry.get("hint") or ""
+    assert "ball" in hint.lower(), f"{color} entry has no ball hint: {entry}"
+
+
+@then(parsers.parse('the "{color}" roster entry has no ball hint'))
+def then_roster_no_ball_hint(ctx, color):
+    entry = _roster_entry(ctx, color)
+    assert not entry.get("hint"), f"{color} entry unexpectedly hinted: {entry['hint']!r}"

@@ -92,6 +92,34 @@ def halftime_video(tmp_path_factory) -> Path:
     return _two_box_video(tmp_path_factory, "halftime.mp4", "lt(t,10)")
 
 
+@pytest.fixture(scope="session")
+def ball_video(tmp_path_factory) -> Path:
+    """20-second video: dark-green court, a red 'player' box, and a small fast orange
+    'ball' that should be hinted as not-a-player."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        pytest.skip("ffmpeg not installed — required to generate the synthetic video fixture")
+    path = tmp_path_factory.mktemp("video") / "ball.mp4"
+    filter_complex = (
+        "color=c=0x2e5d3a:s=320x240:r=10:d=20 [bg];"
+        "color=c=0xcc2222:s=48x100:r=10:d=20 [red];"
+        "color=c=0xe07020:s=12x12:r=10:d=20 [ball];"
+        "[bg][red] overlay=x='30+11*t':y=30 [mid];"
+        "[mid][ball] overlay=x='mod(20+45*t,300)':y='150+20*sin(t)' [out]"
+    )
+    subprocess.run(
+        [
+            ffmpeg,
+            "-filter_complex", filter_complex,
+            "-map", "[out]",
+            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+            "-loglevel", "error", "-y", str(path),
+        ],
+        check=True,
+    )
+    return path
+
+
 @pytest.fixture
 def ctx(tmp_path) -> dict:
     """Mutable per-scenario state shared between steps."""

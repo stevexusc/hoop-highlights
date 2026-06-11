@@ -124,3 +124,45 @@ first row.
 - ML/Gemini player identification (privacy + the research finding; extension point).
 - Jersey-number OCR; individual separation of same-colored players.
 - GUI — roster thumbnails + CLI pick keep the filesystem-as-UI convention.
+
+## Round 4 — review page, roster evidence, faster sampling (2026-06-12)
+
+Overnight round (scheduled): brainstorm improvements from the round-3 real-footage
+results, pick the top candidates, work them BDD-first.
+
+### Candidates considered (value vs effort)
+
+| candidate | value | effort | verdict |
+|---|---|---|---|
+| One-page review.html for the confirm step | high — confirm IS the product's human step; 19 clips in QuickLook is the slowest part of the loop | low-med | **picked** |
+| Roster evidence: multiple thumbnails + ball hint | high — real roster had 5 colors incl. ball/shadow artifacts and one thumbnail each; picking wrong wastes the whole rank | low | **picked** |
+| Frame-pair extraction in one ffmpeg call | med — players 5.18 s / rank 11.14 s are dominated by per-frame ffmpeg invocations; benchmark-measurable | low | **picked** |
+| Audio detection precision tuning on real footage | ? — no ground truth for the demo game; unmeasurable | med | skip (needs a labeled game first) |
+| status awareness of players/rank/review | low | low | skip — fold in later |
+| Rim-ROI / scorebug-OCR / ML roster | — | — | out of scope (no ML deps; extension points stand) |
+| Reel polish (music, transitions) | — | — | deliberate non-goal from the research |
+
+### 1. `hoopclips review` — the confirm step on one page
+
+Generates `<workdir>/review.html` (stdlib `html` only, relative paths): every clip in
+`review/` as an inline `<video>` with its index and event time, the rank verdict badge +
+score per clip when `ranking.json` exists, the suggested `confirm --keep` line ready to
+copy, and a section for already-confirmed clips. Filesystem stays the UI — the page is
+just a faster lens over `review/`. Errors with exit 2 ("run cut first") when no clips.
+
+### 2. Roster evidence quality
+
+- Up to 3 thumbnails per roster color, from the 3 highest-motion sample times
+  (`players/p01_blue_1.png` …) — one frame was not enough to tell jersey from
+  ball/shadow on real footage.
+- Honest small-object hint: when every sample's moving-pixel bbox for a color has a
+  smallest dimension under 15 % of the frame height, mark the roster entry
+  `"hint": "small object — possibly the ball, not a player"` and print it. Big unions
+  (multiple same-colored players) stay unhinted; only confidently-small clusters get it.
+
+### 3. Pair extraction — one ffmpeg call per frame pair
+
+`extract_frame_pair()` decodes both frames of a differencing pair in a single ffmpeg
+invocation (`fps=1/gap`, two PPMs on one pipe) instead of two seeks. Expected ~2× on
+players/rank wall time; proven by `benchmarks/run.py` against the round-3 row. No
+behavior change — existing scenarios stay the spec; the benchmark is the measure.
