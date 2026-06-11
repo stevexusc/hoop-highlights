@@ -10,7 +10,8 @@ ones show the target player**. hoopclips implements exactly that loop:
 ```
 game.mp4 ──detect──▶ candidates.json ──cut──▶ review/*.mp4 ──(human confirms)──▶ confirmed/ ──assemble──▶ reel.mp4
             │                                      ▲
-            └─players──▶ roster ──pick──▶ rank ────┘   (optional: order the review by YOUR player's presence)
+            └─players──▶ roster ──pick──▶ rank ────┤   (optional: order the review by YOUR player's presence)
+                                       review.html ┘   (optional: every clip + verdict on one page)
 ```
 
 ## Install
@@ -41,12 +42,15 @@ hoopclips detect --video game.mp4 --detector audio --workdir out/
 hoopclips status --workdir out/
 
 # (optional) 2.6 Player pick: scan for the distinct moving clothing colors, check the
-# thumbnail evidence in out/players/, pick yours, and rank the candidates by presence.
+# thumbnail evidence in out/players/ (up to 3 per color; small fast objects get a
+# "possibly the ball" hint), pick yours, and rank the candidates by presence.
 hoopclips players --video game.mp4 --workdir out/
 hoopclips pick --workdir out/ --player p01           # or by color: --player blue
 hoopclips rank --video game.mp4 --workdir out/       # → likely/unsure/unlikely + suggested --keep
 
-# 3. Confirm: review out/review/ in QuickLook; keep clips that show YOUR player
+# 3. Confirm: open the one-page review (every clip + verdict badge + the keep command),
+#    or browse out/review/ in QuickLook — then keep the clips that show YOUR player
+hoopclips review --workdir out/                      # → out/review.html
 hoopclips confirm --workdir out/ --keep 1,3-5,7      # indices, ranges, or 'all'
 #   ...or just drag keeper files to out/confirmed/
 

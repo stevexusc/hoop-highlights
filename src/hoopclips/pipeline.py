@@ -148,7 +148,8 @@ def players_scan(video: Path, workdir: Path) -> dict:
     print(f"found {len(roster['players'])} moving player color(s) from {roster['basis']}:")
     for player in roster["players"]:
         thumbs = ", ".join(player["thumbnails"]) or "no thumbnail"
-        print(f"  {player['id']}  {player['color']:<7} {player['share'] * 100:4.0f}% of motion — {thumbs}")
+        hint = f"  [{player['hint']}]" if player.get("hint") else ""
+        print(f"  {player['id']}  {player['color']:<7} {player['share'] * 100:4.0f}% of motion — {thumbs}{hint}")
     print(f"check the thumbnails, then: hoopclips pick --workdir {workdir} --player <id|color>")
     return roster
 
@@ -199,6 +200,97 @@ def rank(video: Path, workdir: Path) -> dict:
     else:
         print(f"no likely events — review {workdir / 'review'} and confirm manually")
     return payload
+
+
+_VERDICT_COLORS = {"likely": "#2e7d32", "unsure": "#b26a00", "unlikely": "#757575"}
+
+
+def review(workdir: Path) -> Path:
+    """Render <workdir>/review.html — every candidate clip on one page, with rank
+    verdicts when available and the suggested confirm command ready to copy."""
+    workdir = Path(workdir)
+    review_dir = workdir / "review"
+    clips = sorted(review_dir.glob("clip_*.mp4")) if review_dir.exists() else []
+    if not clips:
+        raise PipelineError(f"no clips in {review_dir} — run cut first")
+    confirmed = sorted((workdir / "confirmed").glob("clip_*.mp4"))
+    ranking: dict[int, dict] = {}
+    rank_meta: dict | None = None
+    ranking_path = workdir / "ranking.json"
+    if ranking_path.exists():
+        rank_meta = json.loads(ranking_path.read_text())
+        ranking = {entry["index"]: entry for entry in rank_meta["events"]}
+
+    out = workdir / "review.html"
+    out.write_text(_render_review_page(workdir, clips, confirmed, ranking, rank_meta))
+    print(f"review page: {out}")
+    print(f"open it, note the keepers, then: hoopclips confirm --workdir {workdir} --keep ...")
+    return out
+
+
+def _render_review_page(
+    workdir: Path,
+    clips: list[Path],
+    confirmed: list[Path],
+    ranking: dict[int, dict],
+    rank_meta: dict | None,
+) -> str:
+    import html as html_mod
+
+    def clip_card(clip: Path, badge_text: str, badge_color: str, extra: str = "") -> str:
+        name = html_mod.escape(clip.name)
+        rel = html_mod.escape(f"{clip.parent.name}/{clip.name}")
+        return (
+            f'<figure class="clip"><video src="{rel}" controls preload="metadata"></video>'
+            f'<figcaption><span class="badge" style="background:{badge_color}">'
+            f"{html_mod.escape(badge_text)}</span> {name}{extra}</figcaption></figure>"
+        )
+
+    cards = []
+    for clip in clips:
+        index = int(clip.name.split("_")[1])
+        entry = ranking.get(index)
+        if entry:
+            badge = entry["verdict"]
+            color = _VERDICT_COLORS.get(entry["verdict"], "#555")
+            extra = f" — score {entry['score']:.2f}"
+        else:
+            badge, color, extra = f"#{index}", "#555", ""
+        cards.append(clip_card(clip, badge, color, extra))
+
+    if ranking:
+        likely = [str(i) for i in sorted(ranking) if ranking[i]["verdict"] == "likely"]
+        keep_spec = ",".join(likely) if likely else "<indices>"
+        player_label = f"{rank_meta['player']} ({rank_meta['color']})" if rank_meta else ""
+        rank_note = (f"<p>ranked for player <strong>{html_mod.escape(player_label)}</strong> — "
+                     f"likely clips are first candidates to keep</p>")
+    else:
+        keep_spec = "<indices>"
+        rank_note = "<p>no ranking yet — <code>hoopclips rank</code> adds verdict badges</p>"
+    keep_cmd = html_mod.escape(f"hoopclips confirm --workdir {workdir} --keep {keep_spec}")
+
+    confirmed_section = ""
+    if confirmed:
+        confirmed_cards = "".join(clip_card(c, "confirmed", "#1565c0") for c in confirmed)
+        confirmed_section = f"<h2>already confirmed ({len(confirmed)})</h2>{confirmed_cards}"
+
+    return f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>hoopclips review</title><style>
+body {{ font-family: -apple-system, sans-serif; margin: 1.5rem; background: #fafafa; }}
+.clip {{ display: inline-block; margin: 0.5rem; vertical-align: top; }}
+.clip video {{ width: 360px; display: block; border-radius: 6px; }}
+.clip figcaption {{ font-size: 0.85rem; padding-top: 0.3rem; }}
+.badge {{ color: #fff; border-radius: 4px; padding: 0.1rem 0.45rem; font-weight: 600; }}
+code {{ background: #eee; padding: 0.2rem 0.5rem; border-radius: 4px; }}
+</style></head><body>
+<h1>review candidates ({len(clips)})</h1>
+{rank_note}
+<p>keep the clips that show your player: <code>{keep_cmd}</code><br>
+(or drag keeper files to <code>confirmed/</code> by hand)</p>
+{"".join(cards)}
+{confirmed_section}
+</body></html>
+"""
 
 
 def assemble(workdir: Path, out: Path) -> Path:

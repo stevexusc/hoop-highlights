@@ -66,6 +66,9 @@ def _build_parser() -> argparse.ArgumentParser:
     rank.add_argument("--video", required=True, type=Path)
     rank.add_argument("--workdir", required=True, type=Path)
 
+    review = sub.add_parser("review", help="render <workdir>/review.html — all clips on one page")
+    review.add_argument("--workdir", required=True, type=Path)
+
     run = sub.add_parser("run", help="detect + cut in one step")
     _add_detect_arguments(run)
     run.add_argument("--pre", type=float, default=8.0)
@@ -105,6 +108,8 @@ def main(argv: list[str] | None = None) -> int:
             pipeline.pick(args.workdir, args.player, name=args.name)
         elif args.command == "rank":
             pipeline.rank(args.video, args.workdir)
+        elif args.command == "review":
+            pipeline.review(args.workdir)
         elif args.command == "run":
             events = pipeline.detect(args.video, args.detector, args.workdir, **_detect_options(args))
             print(f"detected {len(events)} candidate event(s)")

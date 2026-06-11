@@ -170,3 +170,50 @@ the documented limitation).
 Honest deviation found while benchmarking: 19 events now vs 20 pre-change on the same
 file. Cause traced: a borderline pair 9.3 s apart (cooldown is 8 s) merges when seek
 phase shifts the RMS window alignment — not a missed burst; recorded in ARCHITECTURE.
+
+## 2026-06-12 02:50 — Round 4 (scheduled overnight): review page, roster evidence, faster pairs
+
+Fired as scheduled (2:50am local). Brainstormed from round-3 real-footage results;
+candidates scored in docs/PLAN.md round-4 section. Picked: (1) `review` one-page
+confirm, (2) roster evidence — 3 thumbnails/color + small-object ball hint,
+(3) single-call frame-pair extraction. Skipped: detection-precision tuning (no
+labeled ground truth for the demo game — unmeasurable), status integration (low value).
+
+BDD-first: 5 scenarios red (`5 failed, 26 passed` — review subcommand absent, one
+thumbnail per color, no hint field), commit, then green: `31 passed in 8.56s` on the
+first complete run after implementation.
+
+Benchmark (real output, vs the round-3 row):
+
+```
+accuracy  P/R/F1 1.0/1.0/1.0  unchanged
+players   roster+verdicts still correct
+real      rank 11.14 s → 6.45 s (pair extraction), detect cold 1.6 s / cached 0.06 s
+          players 5.18 s → 6.07 s — HONEST REGRESSION: 3 thumbnails/color instead
+          of 1 = 10 extra full-res crops; evidence over speed, noted in RESULTS.md
+```
+
+E2E on demo/game_long.mp4 via the installed CLI, real output:
+
+```
+$ hoopclips players --video demo/game_long.mp4 --workdir demo/long_out
+found 5 moving player color(s) from 19 candidate event time(s):
+  p01  blue 30% — p01_blue_1.png, p01_blue_2.png, p01_blue_3.png   (3 thumbs each)
+  ... no ball hints fired — every real cluster's bbox is a large union (expected;
+      the hint only fires when confidently small)
+$ hoopclips rank ...      # 6.6 s wall (was 11.2 s round 3)
+suggested: hoopclips confirm --workdir demo/long_out --keep 2,3,4,5,8,9,10,11,13,14,15,16,17,18,19
+$ hoopclips cut ...       # 19 clips, 27 s
+$ hoopclips review --workdir demo/long_out
+review page: demo/long_out/review.html
+```
+
+review.html verified by actually rendering it: served the workdir over a local HTTP
+server, opened in Playwright Chrome, screenshot saved (demo/review-page-verify.png) —
+19 video cards with verdict badges, the ranked-for note, and the copy-ready keep
+command all render; video previews loaded. One browser console error appeared
+(most likely the favicon request — the page defines none); not investigated further.
+
+Synthetic ball-hint check (from the BDD scenario, real assertion): orange 12×12 fast
+box → `"hint": "small object — possibly the ball, not a player"`; red 48×100 player
+box → no hint.

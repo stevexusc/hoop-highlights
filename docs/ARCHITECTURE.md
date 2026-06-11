@@ -15,7 +15,7 @@ minutes of effort).
 ```
 src/hoopclips/
 ├── __init__.py          # version
-├── cli.py               # argparse CLI: detect | cut | confirm | assemble | status | players | pick | rank | run
+├── cli.py               # argparse CLI: detect | cut | confirm | assemble | status | players | pick | rank | review | run
 ├── events.py            # CandidateEvent dataclass + candidates.json (de)serialization
 ├── pipeline.py          # stage orchestration + workdir layout
 ├── ffmpeg.py            # ffmpeg/ffprobe discovery, probe, frame extract/crop, re-encode cut, concat
@@ -37,8 +37,9 @@ src/hoopclips/
 ├── cache/
 │   └── audio_scan.json  # per-segment loudness timelines, keyed by video size+mtime (resume)
 ├── players.json         # players output: roster of moving colors + the picked player
-├── players/             # thumbnail evidence: p01_blue.png ... (human checks these to pick)
+├── players/             # thumbnail evidence: p01_blue_1.png … up to 3 per color
 ├── ranking.json         # rank output: per-event likely/unsure/unlikely + score
+├── review.html          # review output: every clip + verdict badge on one local page
 ├── review/              # cut output: clip_001_t12.0.mp4 ... (all candidates)
 └── confirmed/           # human-selected keepers (moved here by `confirm` or by hand)
 ```
@@ -115,8 +116,13 @@ deliver on fixed-camera footage and the output is explicitly a *hint*:
   PPM frames (160 px wide, pure stdlib parsing — no PIL/numpy), names each moving pixel's
   color by hue bucket, and drops the frame's dominant color (the court — uncovered
   background registers as motion too). Colors with ≥ 5 % of total motion become roster
-  entries `p01, p02, …` with a cropped full-resolution thumbnail saved under
-  `<workdir>/players/` — the filesystem is the UI, as with `review/`.
+  entries `p01, p02, …` with cropped full-resolution thumbnails from the 3 highest-motion
+  sample times saved under `<workdir>/players/` — the filesystem is the UI, as with
+  `review/`. Both frames of a differencing pair come from ONE ffmpeg invocation
+  (`extract_frame_pair`, `fps=1/gap` — round 4; halved rank wall time on the demo file).
+  A color whose moving bbox stays small in *every* sample (min dimension < 15 % of frame
+  height) gets an honest `"hint": "small object — possibly the ball, not a player"`;
+  large unions (several same-colored players) are never hinted.
 - **pick** records the selection (`--player p01` or `--player blue`) in `players.json`;
   unknown keys fail with the available roster listed.
 - **rank** samples pairs at −1/0/+1 s around each candidate event and scores the picked
@@ -127,6 +133,14 @@ deliver on fixed-camera footage and the output is explicitly a *hint*:
 Honest limits (also in README): a color roster merges same-colored players (a thumbnail's
 bounding box spans *all* movers of that color); rank measures presence, not scoring.
 Gemini-based roster/verify stays an extension point.
+
+## Review page (`review` stage, round 4)
+
+`hoopclips review` renders `<workdir>/review.html` — stdlib `html` only, relative paths,
+no served assets: every `review/` clip as an inline `<video>` card with its rank verdict
+badge and score (when `ranking.json` exists), the suggested `confirm --keep` command
+ready to copy, and an "already confirmed" section. It is a *lens* over the workdir, not
+state: regenerate any time, `confirm` still moves files, drag-to-`confirmed/` still works.
 
 ## ffmpeg strategy (research §C1, verified patterns)
 
@@ -161,3 +175,5 @@ codes — keeps the library usable programmatically.
 | Color roster, not identity | Attribution is unsolved; moving-color clusters + thumbnails are what frame differencing can honestly deliver |
 | Rank = presence hint | Orders the review queue; never auto-confirms — precision stays human |
 | Benchmark appends, never overwrites | `benchmarks/RESULTS.md` + per-run JSON with git SHA make every change comparable |
+| review.html = lens, not state | Confirm still moves files; the page is regenerable and needs no server |
+| Roster evidence over filtering | 3 thumbnails + ball hint inform the human pick; nothing is silently dropped from the roster |

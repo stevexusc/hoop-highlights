@@ -90,11 +90,39 @@ def extract_frame(video: Path, t: float, width: int) -> tuple[int, int, bytes]:
     )
     if proc.returncode != 0 or not proc.stdout:
         raise FFmpegError(f"could not extract a frame at t={t:.2f}s from {video}")
-    return _parse_ppm(proc.stdout)
+    w, h, raw, _ = _parse_ppm(proc.stdout)
+    return w, h, raw
 
 
-def _parse_ppm(data: bytes) -> tuple[int, int, bytes]:
-    pos = 0
+def extract_frame_pair(video: Path, t: float, gap: float, width: int) -> list[tuple[int, int, bytes]]:
+    """Decode the frames at `t` and `t+gap` in ONE ffmpeg invocation (two PPMs, one pipe).
+
+    Frame differencing needs pairs; per-frame seeks dominated players/rank wall time, so
+    pairs are resampled from a single decode window instead (`fps=1/gap`).
+    """
+    proc = subprocess.run(
+        [
+            ffmpeg_path(),
+            "-ss", f"{t:.3f}", "-t", f"{gap * 1.5 + 0.2:.3f}",
+            "-i", str(video),
+            "-vf", f"fps={1.0 / gap:g},scale={width}:-2",
+            "-frames:v", "2",
+            "-f", "image2pipe", "-c:v", "ppm",
+            "-loglevel", "error", "-",
+        ],
+        capture_output=True,
+    )
+    if proc.returncode != 0 or not proc.stdout:
+        raise FFmpegError(f"could not extract a frame pair at t={t:.2f}s from {video}")
+    first_w, first_h, first_raw, pos = _parse_ppm(proc.stdout)
+    second_w, second_h, second_raw, _ = _parse_ppm(proc.stdout, pos)
+    if (second_w, second_h) != (first_w, first_h):
+        raise FFmpegError(f"frame pair at t={t:.2f}s has mismatched dimensions")
+    return [(first_w, first_h, first_raw), (second_w, second_h, second_raw)]
+
+
+def _parse_ppm(data: bytes, pos: int = 0) -> tuple[int, int, bytes, int]:
+    """Parse one binary PPM starting at `pos`; returns (w, h, rgb, next offset)."""
     tokens: list[bytes] = []
     while len(tokens) < 4 and pos < len(data):
         while pos < len(data) and data[pos:pos + 1].isspace():
@@ -111,10 +139,11 @@ def _parse_ppm(data: bytes) -> tuple[int, int, bytes]:
     if len(tokens) < 4 or tokens[0] != b"P6" or tokens[3] != b"255":
         raise FFmpegError("unexpected frame format from ffmpeg (not 8-bit binary PPM)")
     width, height = int(tokens[1]), int(tokens[2])
-    raw = data[pos:pos + width * height * 3]
+    end = pos + width * height * 3
+    raw = data[pos:end]
     if len(raw) < width * height * 3:
         raise FFmpegError("truncated PPM frame data from ffmpeg")
-    return width, height, raw
+    return width, height, raw, end
 
 
 def save_frame_crop(video: Path, t: float, x: int, y: int, w: int, h: int, out: Path) -> None:
