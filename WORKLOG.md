@@ -217,3 +217,22 @@ command all render; video previews loaded. One browser console error appeared
 Synthetic ball-hint check (from the BDD scenario, real assertion): orange 12×12 fast
 box → `"hint": "small object — possibly the ball, not a player"`; red 48×100 player
 box → no hint.
+
+## 2026-06-12 — First full-loop reel on real footage + round-5 plan
+
+Steve's direction: aim for automation; the planned training mode is what earns the
+confidence. As a mechanics demo (explicitly NOT human-confirmed), the rank-suggested
+clips were confirmed and assembled on the real game. Real output:
+
+```
+$ hoopclips confirm --workdir demo/long_out --keep 2,3,4,5,8,9,10,11,13,14,15,16,17,18,19
+confirmed 15 clip(s) → demo/long_out/confirmed
+$ hoopclips assemble --workdir demo/long_out --out demo/long_out/reel.mp4
+assembled 15 clip(s) → demo/long_out/reel.mp4
+reel (ffprobe): 180.02 s = 15 × 12 s exactly; 87 MB
+```
+
+Every stage of the pipeline has now run end-to-end on the real 524 MB game. The reel's
+*content* quality is unmeasured until a human labels the game — which is what round 5
+(training mode: label → train sweep → tuning.json → detect --tuning, planned in
+docs/PLAN.md) exists to fix.

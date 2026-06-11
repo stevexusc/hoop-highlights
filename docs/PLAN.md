@@ -166,3 +166,92 @@ just a faster lens over `review/`. Errors with exit 2 ("run cut first") when no 
 invocation (`fps=1/gap`, two PPMs on one pipe) instead of two seeks. Expected ~2× on
 players/rank wall time; proven by `benchmarks/run.py` against the round-3 row. No
 behavior change — existing scenarios stay the spec; the benchmark is the measure.
+
+## Round 5 — training mode: label a game, tune detection on it (planned 2026-06-12, not started)
+
+The "actual use" gap analysis found one blocking unknown: audio-detector recall on real
+footage is unmeasured, because no game has ground-truth labels. Training mode closes the
+loop — the human labels a game once, the tool turns those labels into both a perfect reel
+for that game and tuned detector settings for future games at the same venue.
+
+What "training" means here, honestly: parameter fitting (threshold, cooldown) against
+your labels — no ML, no model files, nothing learned beyond two numbers and their
+provenance. A tuned profile captures one gym's acoustics; expect to re-train per venue,
+not per game.
+
+### The dual-use labels insight
+
+Labels are written in exactly the format the manual detector already reads (CSV,
+time + note). One labeling pass therefore yields, immediately and with zero extra work:
+the definitive reel for that game (run detect with the manual detector on the labels),
+and the truth set that makes every future automatic run measurable.
+
+### 1. `hoopclips label` — the labeling page
+
+Generates `<workdir>/label.html` (same stdlib-html + vanilla-JS, no-server approach as
+review.html): the full game in one video element with playback-speed controls, and a
+single keyboard-driven loop — press one key when a basket goes in (a second key marks
+opponent makes, recorded in the note column for later filtering). Each press drops a
+timestamped row into an editable sidebar list: delete, nudge a mark by ±0.5/2 s, and a
+"replay the 5 s before this mark" button to verify without losing your place. Export is
+a download button producing labels.csv (Blob + download attribute works from file://),
+with a copy-to-clipboard textarea as fallback. Watching at 2× makes a 50-minute game a
+~25-minute labeling session — that is the honest floor; complete ground truth requires
+watching everything once.
+
+### 2. `hoopclips train` — sweep, score, recommend
+
+Inputs: the video, the workdir, and `--labels labels.csv`. The loudness timeline is
+already cached per video (round 3), and peak analysis is pure post-processing — so a
+sweep over the full grid (threshold 4–16 dB, cooldown 4–12 s, ~60 combos) costs seconds,
+not rescans. Each combo is scored against the labels with a ±4 s matching tolerance
+(cheers lag the make; tolerance flag for unusual footage).
+
+Objective: recall-weighted F2 by default, not F1 — in this product false positives are
+cheap (the confirm step eats them) while a missed make is the worst failure. Report the
+top combos as a table (P / R / F2 / events), the default-settings row for comparison,
+and a plain-language verdict. If even the best combo has poor recall, say so explicitly
+and recommend the manual path for this venue — a truthful "audio does not work in this
+gym" is a valid and valuable training outcome.
+
+Output: `<workdir>/tuning.json` — recommended threshold + cooldown, plus provenance
+(video identity, labels file, scores, git SHA, date).
+
+### 3. `hoopclips detect --tuning <tuning.json>`
+
+Explicit opt-in flag (no magic auto-discovery): detect loads the tuned threshold and
+cooldown and reports that it is using them. Tuned profiles are plain files — copy one
+between workdirs for games at the same venue.
+
+### 4. Benchmark integration
+
+When `demo/game_long.labels.csv` exists, benchmarks/run.py gains a real-accuracy suite:
+P / R / F2 of the audio detector (default and tuned) on real footage — the column that
+has been missing since round 3. Requires Steve to label the 6.9-minute demo game once
+(~7 minutes of watching); the agent cannot honestly produce these labels.
+
+### BDD scenarios (red first, as always)
+
+- label: generates a page referencing the video and the keyboard instructions; fails
+  with exit 2 and a clear message when the video is missing.
+- train: on a synthetic video whose bursts are quieter than the default threshold
+  (+8 dB over median vs the 12 dB default), train recommends a lower threshold and the
+  tuned settings score strictly better F2 than the defaults; writes tuning.json.
+- train without a labels file: exit 2, message mentions label.
+- detect with --tuning: finds the quiet bursts the default settings miss (candidate
+  count asserted); output mentions the tuning file.
+- train on labels nothing can match (e.g. silent video): verdict recommends the manual
+  path; exit 0 — an honest negative is a successful run.
+
+### Out of scope (deliberate)
+
+- Any ML, embeddings, or per-player labels — the roster/rank hint path is unchanged.
+- Automatic opponent-make filtering at cut time (the note column carries team; filtering
+  is a later, separate decision).
+- Multi-game label aggregation and cross-venue profiles — revisit after two real games
+  are labeled.
+- Multi-segment (phone-split) input — separate gap, separate round.
+
+Effort: one round. The only human dependency: labeling the demo game unlocks the
+real-accuracy benchmark; labeling one full game at the target gym unlocks trustworthy
+automation there.
