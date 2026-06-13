@@ -134,6 +134,13 @@
     padding: 0.6rem 0.7rem; font-size: 0.82rem; color: var(--muted);
     overflow-y: auto; font-style: italic;
   }
+  #exportRow {
+    padding: 0.5rem 0.7rem; border-top: 1px solid var(--line);
+    display: flex; gap: 0.4rem; flex-wrap: wrap;
+  }
+  #exportRow button {
+    font-size: 0.78rem; padding: 0.3rem 0.65rem; border-radius: 6px;
+  }
   #labelerError {
     padding: 0.7rem 0.9rem; font-size: 0.85rem; color: var(--deny);
     background: #fff4f4; border-top: 1px solid #fdd;
@@ -179,6 +186,10 @@
         <video id="labelVideo" controls></video>
         <div id="marksSidebar">Marks will appear here.</div>
       </div>
+      <div id="exportRow">
+        <button id="exportCsvBtn" class="secondary" disabled>Export labels.csv</button>
+        <button id="copyClipboardBtn" class="secondary" disabled>Copy to clipboard</button>
+      </div>
       <div id="labelerError" class="hidden"></div>
     </div>
 
@@ -222,25 +233,49 @@ let labelerObjectURL = null;
 // Each mark: { t: Number (seconds), note: "make" | "opponent" }
 let marks = [];
 
-/** Format seconds → m:ss.s  (e.g. 75.3 → "1:15.3") */
-function fmtTime(s) {
-  const m = Math.floor(s / 60);
-  const sec = (s - m * 60).toFixed(1).padStart(4, "0");
-  return m + ":" + sec;
+// ---- pure helper functions -----------------------------------------------
+
+/**
+ * Format seconds → mm:ss.s  (e.g. 0 → "00:00.0", 75.3 → "01:15.3", 600 → "10:00.0").
+ * This is the canonical timecode format used both in the #timestamps textarea (CSV)
+ * and in the sidebar display. The manual detector parses mm:ss.s so this shape is stable.
+ */
+function formatTimecode(s) {
+  const mins = Math.floor(s / 60);
+  const secs = (s - mins * 60).toFixed(1).padStart(4, "0");
+  return (mins < 10 ? "0" + mins : String(mins)) + ":" + secs;
+}
+
+/**
+ * Render marks as CSV text (headerless, time-sorted).
+ * One line per mark: "mm:ss.s,note"
+ * Matches the exact format the manual detector / server expects.
+ */
+function marksToCsv(markList) {
+  const sorted = [...markList].sort((a, b) => a.t - b.t);
+  return sorted.map(mk => `${formatTimecode(mk.t)},${mk.note}`).join("\n");
 }
 
 /**
  * Clamp t+delta to [0, duration].
- * NOTE: LM6 will replace this with a shared pure nudge fn — keep it isolated here.
  */
 function nudge(t, delta, duration) {
   return Math.min(Math.max(t + delta, 0), duration);
 }
 
+/** Format seconds for sidebar display — delegates to formatTimecode. */
+function fmtTime(s) {
+  return formatTimecode(s);
+}
+
 /** Re-render #marksSidebar from current marks[]. */
 function renderMarks() {
+  const hasMarks = marks.length > 0;
+  $("exportCsvBtn").disabled = !hasMarks;
+  $("copyClipboardBtn").disabled = !hasMarks;
+
   const sidebar = $("marksSidebar");
-  if (!marks.length) {
+  if (!hasMarks) {
     sidebar.innerHTML = '<em>No marks yet.<br>M = make &nbsp; O = opp</em>';
     return;
   }
@@ -308,12 +343,7 @@ function renderMarks() {
 /** After any marks mutation: keep sorted, rewrite textarea, re-render sidebar. */
 function syncMarksToTextarea() {
   marks.sort((a, b) => a.t - b.t);
-  const m = Math.floor;
-  $("timestamps").value = marks.map(mk => {
-    const mins = m(mk.t / 60);
-    const secs = (mk.t - mins * 60).toFixed(1).padStart(4, "0");
-    return `${mins < 10 ? "0" + mins : mins}:${secs},${mk.note}`;
-  }).join("\n");
+  $("timestamps").value = marksToCsv(marks);
   refreshProcessBtn();
   renderMarks();
 }
@@ -569,6 +599,41 @@ function setStatus(id, text, mode) {
   el.className = mode === "error" ? "error" : "";
   if (mode === "busy") { el.innerHTML = `<span class="spinner"></span>${text}`; }
   else { el.textContent = text; }
+}
+
+// ---- export buttons -------------------------------------------------------
+
+$("exportCsvBtn").addEventListener("click", () => {
+  if (!marks.length) return;
+  const csv = marksToCsv(marks);
+  const blob = new Blob([csv], { type: "text/csv" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "labels.csv";
+  a.click();
+  URL.revokeObjectURL(url);
+});
+
+$("copyClipboardBtn").addEventListener("click", () => {
+  if (!marks.length) return;
+  const csv = marksToCsv(marks);
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(csv).catch(() => fallbackCopy(csv));
+  } else {
+    fallbackCopy(csv);
+  }
+});
+
+function fallbackCopy(text) {
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.select();
+  try { document.execCommand("copy"); } catch (_) {}
+  document.body.removeChild(ta);
 }
 
 // load any pre-existing workdir state on open
