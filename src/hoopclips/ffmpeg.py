@@ -128,6 +128,18 @@ def _parse_ppm(data: bytes, pos: int = 0) -> tuple[int, int, bytes, int]:
     return width, height, raw, end
 
 
+def save_frame(video: Path, t: float, width: int, out: Path) -> None:
+    out.parent.mkdir(parents=True, exist_ok=True)
+    _run(
+        [
+            ffmpeg_path(),
+            "-ss", f"{t:.3f}", "-i", str(video),
+            "-frames:v", "1", "-vf", f"scale={width}:-2",
+            "-loglevel", "error", "-y", str(out),
+        ]
+    )
+
+
 def save_frame_crop(video: Path, t: float, x: int, y: int, w: int, h: int, out: Path) -> None:
     out.parent.mkdir(parents=True, exist_ok=True)
     _run(
