@@ -82,6 +82,12 @@ def _build_parser() -> argparse.ArgumentParser:
     run.add_argument("--pre", type=float, default=3.0)
     run.add_argument("--post", type=float, default=2.0)
 
+    serve = sub.add_parser("serve", help="launch the local web UI over the pipeline")
+    serve.add_argument("--workdir", required=True, type=Path)
+    serve.add_argument("--host", default="127.0.0.1", help="bind host (default localhost)")
+    serve.add_argument("--port", type=int, default=8765, help="bind port (default 8765)")
+    serve.add_argument("--no-browser", action="store_true", help="don't auto-open a browser")
+
     return parser
 
 
@@ -131,6 +137,11 @@ def main(argv: list[str] | None = None) -> int:
             pipeline.cut(args.video, args.workdir, pre=args.pre, post=args.post)
             print(f"next: review {args.workdir / 'review'} and run "
                   f"'hoopclips confirm --workdir {args.workdir} --keep ...'")
+        elif args.command == "serve":
+            from hoopclips.webapp import serve as serve_app
+
+            serve_app(args.workdir, host=args.host, port=args.port,
+                      open_browser=not args.no_browser)
         return 0
     except (pipeline.PipelineError, DetectorError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)

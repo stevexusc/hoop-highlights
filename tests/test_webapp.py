@@ -1,0 +1,252 @@
+"""Tests for the local web UI backend (hoopclips.webapp.server).
+
+Two layers:
+- pure-function unit tests for the multipart parser, filename sanitisation, and the
+  workdir path guard (no ffmpeg / no network needed);
+- one end-to-end test that boots the real ThreadingHTTPServer on an ephemeral port and
+  drives upload → state → confirm → assemble over HTTP against a synthetic video,
+  asserting the roster PNGs and clip MP4s are actually served (with range support).
+"""
+from __future__ import annotations
+
+import json
+import threading
+import urllib.request
+import urllib.error
+from http import HTTPStatus
+from pathlib import Path
+
+import pytest
+
+from hoopclips.webapp import server
+
+
+# ---------------------------------------------------------------------------
+# Pure helpers
+# ---------------------------------------------------------------------------
+
+def _multipart(fields: list[tuple[str, str | None, bytes]]) -> tuple[bytes, str]:
+    """Build a multipart/form-data body. Each field is (name, filename|None, content)."""
+    boundary = "----hooptest"
+    chunks: list[bytes] = []
+    for name, filename, content in fields:
+        disp = f'form-data; name="{name}"'
+        if filename is not None:
+            disp += f'; filename="{filename}"'
+        chunks.append(
+            f"--{boundary}\r\nContent-Disposition: {disp}\r\n\r\n".encode()
+            + content
+            + b"\r\n"
+        )
+    chunks.append(f"--{boundary}--\r\n".encode())
+    return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
+
+
+def test_parse_multipart_text_and_file():
+    body, content_type = _multipart([
+        ("timestamps", None, b"00:08\n00:21\n"),
+        ("video", "game.mp4", b"\x00\x01rawbytes"),
+    ])
+    parts = server._parse_multipart(body, content_type)
+    assert parts["timestamps"]["filename"] is None
+    assert parts["timestamps"]["content"] == b"00:08\n00:21\n"
+    assert parts["video"]["filename"] == "game.mp4"
+    assert parts["video"]["content"] == b"\x00\x01rawbytes"
+
+
+def test_parse_multipart_rejects_non_multipart():
+    with pytest.raises(server.WebError):
+        server._parse_multipart(b"not multipart", "text/plain")
+
+
+def test_safe_name_strips_path_and_specials():
+    assert server._safe_name("../../etc/passwd") == "passwd"
+    assert server._safe_name("My Game (1).mp4") == "My_Game__1_.mp4"
+    assert server._safe_name("/").startswith("upload")
+
+
+def test_resolve_within_blocks_traversal(tmp_path):
+    root = tmp_path / "wd"
+    root.mkdir()
+    (root / "review").mkdir()
+    inside = server._resolve_within(root, "review/clip_001.mp4")
+    assert str(inside).startswith(str(root.resolve()))
+    with pytest.raises(server.WebError):
+        server._resolve_within(root, "../secret.txt")
+
+
+def test_materialize_timestamps_prefers_dropped_file(tmp_path):
+    parts = {
+        "timestamps_file": {"filename": "makes.csv", "content": b"00:08,layup\n"},
+        "timestamps": {"filename": None, "content": b"99\n"},
+    }
+    out = server._materialize_timestamps(tmp_path, parts)
+    assert out is not None and out.suffix == ".csv"
+    assert out.read_text() == "00:08,layup\n"
+
+
+def test_materialize_timestamps_text_fallback(tmp_path):
+    out = server._materialize_timestamps(
+        tmp_path, {"timestamps": {"filename": None, "content": b"00:08\n00:21"}}
+    )
+    assert out is not None and out.read_text() == "00:08\n00:21\n"
+
+
+def test_materialize_timestamps_none_when_empty(tmp_path):
+    assert server._materialize_timestamps(tmp_path, {}) is None
+    assert server._materialize_timestamps(
+        tmp_path, {"timestamps": {"filename": None, "content": b"   "}}
+    ) is None
+
+
+def test_reset_workdir_clears_prior_state(tmp_path):
+    wd = tmp_path / "wd"
+    (wd / "review").mkdir(parents=True)
+    (wd / "review" / "clip_001.mp4").write_bytes(b"x")
+    (wd / "candidates.json").write_text("{}")
+    (wd / "reel.mp4").write_bytes(b"x")
+    server._reset_workdir(wd)
+    assert not (wd / "review").exists()
+    assert not (wd / "candidates.json").exists()
+    assert not (wd / "reel.mp4").exists()
+    assert wd.exists()  # the workdir itself is kept
+
+
+def test_snapshot_reflects_clips_and_ranking(tmp_path):
+    wd = tmp_path / "wd"
+    (wd / "review").mkdir(parents=True)
+    (wd / "review" / "clip_001_t8.0.mp4").write_bytes(b"x")
+    (wd / "review" / "clip_002_t21.0.mp4").write_bytes(b"x")
+    (wd / "ranking.json").write_text(json.dumps({
+        "version": 1, "player": "p01", "color": "blue",
+        "events": [{"index": 1, "t": 8.0, "score": 0.4, "verdict": "likely"}],
+    }))
+    snap = server.AppState(workdir=wd).snapshot()
+    assert len(snap["clips"]) == 2
+    first = next(c for c in snap["clips"] if c["index"] == 1)
+    assert first["verdict"] == "likely" and first["src"].endswith("clip_001_t8.0.mp4")
+    assert "verdict" not in next(c for c in snap["clips"] if c["index"] == 2)
+    assert snap["reel"] is None
+
+
+# ---------------------------------------------------------------------------
+# End-to-end over real HTTP
+# ---------------------------------------------------------------------------
+
+class _Client:
+    def __init__(self, base: str):
+        self.base = base
+
+    def get(self, path, headers=None):
+        req = urllib.request.Request(self.base + path, headers=headers or {})
+        return urllib.request.urlopen(req, timeout=120)
+
+    def post_json(self, path, obj):
+        body = json.dumps(obj).encode()
+        req = urllib.request.Request(
+            self.base + path, data=body, method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        return urllib.request.urlopen(req, timeout=120)
+
+    def post_multipart(self, path, body, content_type):
+        req = urllib.request.Request(
+            self.base + path, data=body, method="POST",
+            headers={"Content-Type": content_type},
+        )
+        return urllib.request.urlopen(req, timeout=300)
+
+
+@pytest.fixture
+def live_server(tmp_path):
+    httpd = server.make_server(tmp_path / "wd", "127.0.0.1", 0)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    host, port = httpd.server_address[0], httpd.server_address[1]
+    try:
+        yield _Client(f"http://{host}:{port}"), httpd
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_serves_index_page(live_server):
+    client, _ = live_server
+    resp = client.get("/")
+    assert resp.status == 200
+    html = resp.read().decode()
+    assert "hoopclips" in html and "Drop a video file here" in html
+
+
+def test_state_empty_before_upload(live_server):
+    client, _ = live_server
+    snap = json.loads(client.get("/api/state").read())
+    assert snap["clips"] == [] and snap["roster"] is None and snap["reel"] is None
+
+
+def test_upload_requires_timestamps(live_server):
+    client, _ = live_server
+    body, content_type = _multipart([("video", "game.mp4", b"fakebytes")])
+    with pytest.raises(urllib.error.HTTPError) as excinfo:
+        client.post_multipart("/api/upload", body, content_type)
+    assert excinfo.value.code == HTTPStatus.BAD_REQUEST
+    detail = json.loads(excinfo.value.read())
+    assert "timestamps" in detail["error"]
+
+
+def test_full_flow_upload_confirm_assemble(live_server, players_video):
+    """The whole UX path against a real synthetic video: upload + detect/cut/players,
+    confirm one clip, assemble the reel, and confirm the served media stream + ranges."""
+    client, _ = live_server
+    video_bytes = Path(players_video).read_bytes()
+
+    body, content_type = _multipart([
+        ("timestamps", None, b"00:05, first\n00:12, second\n"),
+        ("video", "players.mp4", video_bytes),
+    ])
+    snap = json.loads(client.post_multipart("/api/upload", body, content_type).read())
+
+    assert snap["video"] == "players.mp4"
+    assert len(snap["clips"]) == 2
+    assert snap["roster"] and snap["roster"]["players"], "expected a moving-color roster"
+    assert any("detected 2 candidate" in line for line in snap["log"])
+
+    # a roster thumbnail must actually be served as a PNG
+    thumb = snap["roster"]["players"][0]["thumbnails"][0]
+    png = client.get("/media/" + thumb)
+    assert png.status == 200
+    assert png.read(8) == b"\x89PNG\r\n\x1a\n"
+
+    # a clip must be served, and a Range request must yield 206 Partial Content
+    clip_src = snap["clips"][0]["src"]
+    full = client.get(clip_src)
+    assert full.status == 200 and len(full.read()) > 0
+    partial = client.get(clip_src, headers={"Range": "bytes=0-99"})
+    assert partial.status == HTTPStatus.PARTIAL_CONTENT
+    assert partial.headers["Content-Range"].startswith("bytes 0-99/")
+    assert len(partial.read()) == 100
+
+    # confirm clip #1 → it moves to confirmed, assemble becomes available
+    snap = json.loads(client.post_json("/api/confirm", {"keep": "1"}).read())
+    assert len(snap["confirmed"]) == 1 and snap["confirmed"][0]["index"] == 1
+    assert len(snap["clips"]) == 1  # the other stays under review
+
+    # assemble the reel and confirm it streams
+    snap = json.loads(client.post_json("/api/assemble", {}).read())
+    assert snap["reel"] == "/reel"
+    reel = client.get("/reel")
+    assert reel.status == 200 and len(reel.read()) > 0
+
+
+def test_confirm_without_selection_is_rejected(live_server):
+    client, _ = live_server
+    with pytest.raises(urllib.error.HTTPError) as excinfo:
+        client.post_json("/api/confirm", {"keep": ""})
+    assert excinfo.value.code == HTTPStatus.BAD_REQUEST
+
+
+def test_media_path_traversal_blocked(live_server):
+    client, _ = live_server
+    with pytest.raises(urllib.error.HTTPError) as excinfo:
+        client.get("/media/../../etc/hosts")
+    assert excinfo.value.code in (HTTPStatus.FORBIDDEN, HTTPStatus.NOT_FOUND)

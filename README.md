@@ -65,6 +65,32 @@ hoopclips assemble --workdir out/ --out reel.mp4
 hoopclips run --video game.mp4 --detector manual --timestamps makes.csv --workdir out/
 ```
 
+## Web UI (graphical, local)
+
+A single-page local app over the same pipeline — drag a video in, paste the made-basket
+times, watch the clips, click Keep/Deny, assemble the reel. No build step and no
+third-party runtime: it's the stdlib `http.server` serving one HTML page (the natural
+evolution of `review.html`), and it drives the very same `detect → cut → players →
+confirm → assemble` library functions.
+
+```bash
+hoopclips serve --workdir out/            # opens http://127.0.0.1:8765/ in your browser
+hoopclips serve --workdir out/ --port 9000 --no-browser
+```
+
+What it does: drop a local video file (mp4/mov/webm) and paste the made-basket times
+(one per line, seconds or `mm:ss`, optional `,note`) — or drop a CSV/JSON onto the box.
+The backend runs detect + cut + players, then the page shows the moving-color roster
+thumbnails and every cut clip as an inline `<video>` card. Keep the clips that show your
+player, hit **Confirm kept clips** (dataset capture fires automatically, as with the CLI),
+then **Assemble reel** to concat them and play the result inline. Single user, localhost
+only.
+
+> **Google Drive link?** Neither the browser nor an API can read a Drive file directly —
+> download it first (it must be "anyone with the link"), then drop the downloaded file.
+> A built-in "paste a Drive share URL" download path is a documented follow-on, not in
+> this MVP.
+
 ## Large videos (real games are 100 MB – 5 GB)
 
 No stage ever loads the whole file: `cut` input-seeks to each clip, and `--start/--end`
