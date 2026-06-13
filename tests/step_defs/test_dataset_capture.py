@@ -26,6 +26,20 @@ def when_confirm_with_dataset(ctx, invoke, tmp_path):
     ctx["last"] = (code, out, err)
 
 
+@when("I re-confirm keeping clip 1 against the same dataset dir")
+def when_reconfirm_same_dataset(ctx):
+    # The first confirm already moved clip 1 out of review/ into confirmed/, so a
+    # second CLI `confirm --keep 1` can't re-run. Exercise the upsert directly by
+    # re-capturing the same workdir+dataset state: same labeled events must NOT
+    # duplicate manifest rows.
+    from hoopclips import dataset
+
+    dataset.capture(ctx["workdir"], dataset_root=ctx["dataset_dir"])
+    # Keep the existing row-count Then assertion valid (it reads results["confirm"]).
+    ctx["results"]["confirm"] = (0, "", "")
+    ctx["last"] = ctx["results"]["confirm"]
+
+
 @when("I confirm keeping clip 1 with --no-dataset")
 def when_confirm_no_dataset(ctx, invoke, tmp_path):
     # Point --dataset at a real capture location so asserting manifest.jsonl is

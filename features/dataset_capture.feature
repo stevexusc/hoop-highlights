@@ -14,3 +14,10 @@ Feature: Auto-capture dataset on confirm
     And cut candidate clips for 2 events
     When I confirm keeping clip 1 with --no-dataset
     Then no manifest exists under the dataset dir
+
+  Scenario: re-confirming the same game does not duplicate rows
+    Given a synthetic game video
+    And cut candidate clips for 2 events
+    When I confirm keeping clip 1 capturing to a dataset dir
+    And I re-confirm keeping clip 1 against the same dataset dir
+    Then the manifest has 1 make and 1 non_make row
