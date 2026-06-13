@@ -46,6 +46,7 @@ def cut(video: Path, workdir: Path, pre: float = 8.0, post: float = 4.0) -> list
     review = workdir / "review"
     review.mkdir(parents=True, exist_ok=True)
     clips: list[Path] = []
+    clip_records: list[dict] = []
     skipped = 0
     for i, event in enumerate(load_events(candidates), start=1):
         if event.t > duration:
@@ -57,10 +58,15 @@ def cut(video: Path, workdir: Path, pre: float = 8.0, post: float = 4.0) -> list
         out = review / f"clip_{i:03d}_t{event.t:.1f}.mp4"
         ffmpeg.cut_clip(video, start, end - start, out)
         clips.append(out)
+        clip_records.append({"name": out.name, "index": i, "t": event.t,
+                              "start": start, "pre": pre, "post": post})
     if skipped:
         print(f"skipped {skipped} event(s) past the video end")
     if not clips:
         raise PipelineError("all candidate events were outside the video — nothing was cut")
+    (workdir / "clips.json").write_text(
+        json.dumps({"version": 1, "clips": clip_records}, indent=2) + "\n"
+    )
     print(f"cut {len(clips)} candidate clip(s) into {review}")
     return clips
 
