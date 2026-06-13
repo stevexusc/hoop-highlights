@@ -23,6 +23,7 @@ game at a time, mirroring the CLI's one-workdir model.
 from __future__ import annotations
 
 import contextlib
+import csv
 import io
 import json
 import os
@@ -205,6 +206,12 @@ def _materialize_timestamps(workdir: Path, parts: dict[str, dict]) -> Path | Non
     Priority: an explicitly dropped ``timestamps_file`` (CSV/JSON), else pasted
     ``timestamps`` text (written as a CSV, one time per line). Returns ``None`` when
     neither is present or both are empty.
+
+    Side-effect: also writes ``<workdir>/labels.csv`` as the reusable ground-truth
+    artifact whenever timestamps are present. For pasted text and dropped CSV the content
+    is already CSV so it is written verbatim; for a dropped JSON the times are serialised
+    to ``time,note`` lines. The function's return value (the detector's timestamps path)
+    is unchanged.
     """
     file_part = parts.get("timestamps_file")
     if file_part and file_part["filename"] and file_part["content"].strip():
@@ -212,16 +219,58 @@ def _materialize_timestamps(workdir: Path, parts: dict[str, dict]) -> Path | Non
         suffix = suffix if suffix in (".csv", ".json") else ".csv"
         out = workdir / f"timestamps{suffix}"
         out.write_bytes(file_part["content"])
+        if suffix == ".json":
+            _write_labels_csv_from_json(workdir, file_part["content"])
+        else:
+            (workdir / "labels.csv").write_bytes(file_part["content"])
         return out
 
     text_part = parts.get("timestamps")
     if text_part:
         text = text_part["content"].decode("utf-8", "replace").strip()
         if text:
+            csv_text = text + "\n"
             out = workdir / "timestamps.csv"
-            out.write_text(text + "\n")
+            out.write_text(csv_text)
+            (workdir / "labels.csv").write_text(csv_text)
             return out
     return None
+
+
+def _write_labels_csv_from_json(workdir: Path, content: bytes) -> None:
+    """Parse a JSON timestamps payload and write ``labels.csv`` as ``time,note`` lines.
+
+    Accepts three shapes the manual detector understands:
+    - A bare list of numbers: ``[8, 21]``
+    - A list of ``{"t": ...}`` objects (note optional): ``[{"t": 8}, {"t": 21}]``
+    - An events envelope: ``{"events": [{"t": 8, "note": "layup"}, ...]}``
+
+    Source of truth for the accepted shapes is ``ManualDetector._from_json`` in
+    ``hoopclips/detectors/manual.py`` — keep these in sync so they don't silently drift.
+    """
+    try:
+        data = json.loads(content.decode("utf-8", "replace"))
+    except json.JSONDecodeError:
+        return
+    events: list[dict] = []
+    if isinstance(data, dict) and "events" in data:
+        raw = data["events"]
+    elif isinstance(data, list):
+        raw = data
+    else:
+        return
+    for item in raw:
+        if isinstance(item, (int, float)):
+            events.append({"t": item, "note": ""})
+        elif isinstance(item, dict) and "t" in item:
+            events.append({"t": item["t"], "note": item.get("note", "")})
+    if events:
+        # csv.writer quotes notes containing commas/newlines so they survive as one column.
+        buffer = io.StringIO()
+        writer = csv.writer(buffer)
+        for event in events:
+            writer.writerow([event["t"], event["note"]])
+        (workdir / "labels.csv").write_text(buffer.getvalue())
 
 
 def _capture(log: list[str], func, *args, **kwargs):
@@ -436,7 +485,8 @@ def _reset_workdir(workdir: Path) -> None:
     for name in ("review", "confirmed", "players"):
         shutil.rmtree(workdir / name, ignore_errors=True)
     for name in ("candidates.json", "clips.json", "players.json", "ranking.json",
-                 "review.html", "reel.mp4", "reel.concat.txt"):
+                 "review.html", "reel.mp4", "reel.concat.txt",
+                 "labels.csv", "timestamps.csv", "timestamps.json"):
         with contextlib.suppress(FileNotFoundError):
             (workdir / name).unlink()
 

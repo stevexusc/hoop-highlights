@@ -9,6 +9,7 @@ Two layers:
 """
 from __future__ import annotations
 
+import csv
 import json
 import threading
 import urllib.request
@@ -97,6 +98,32 @@ def test_materialize_timestamps_none_when_empty(tmp_path):
     assert server._materialize_timestamps(
         tmp_path, {"timestamps": {"filename": None, "content": b"   "}}
     ) is None
+
+
+def test_materialize_timestamps_writes_labels_csv(tmp_path):
+    parts = {"timestamps": {"filename": None, "content": b"00:08, layup\n21, three\n"}}
+    server._materialize_timestamps(tmp_path, parts)
+    labels = tmp_path / "labels.csv"
+    assert labels.exists()
+    text = labels.read_text()
+    assert "00:08" in text
+    assert "layup" in text
+    assert "21" in text
+    assert "three" in text
+
+
+def test_materialize_timestamps_labels_csv_from_json_escapes_notes(tmp_path):
+    content = b'{"events":[{"t":8,"note":"layup, and-one"},{"t":21,"note":"three"}]}'
+    parts = {"timestamps_file": {"filename": "makes.json", "content": content}}
+    out = server._materialize_timestamps(tmp_path, parts)
+    # the detector still reads the original JSON
+    assert out is not None and out.suffix == ".json"
+    labels = tmp_path / "labels.csv"
+    assert labels.exists()
+    with labels.open(newline="") as handle:
+        rows = list(csv.reader(handle))
+    # the comma in the note stays inside one column, so each event is exactly one row
+    assert rows == [["8", "layup, and-one"], ["21", "three"]]
 
 
 def test_reset_workdir_clears_prior_state(tmp_path):
