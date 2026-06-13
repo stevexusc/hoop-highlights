@@ -15,11 +15,15 @@ minutes of effort).
 ```
 src/hoopclips/
 ├── __init__.py          # version
-├── cli.py               # argparse CLI: detect | cut | confirm | assemble | status | players | pick | rank | review | run
+├── cli.py               # argparse CLI: detect | cut | confirm | assemble | status | players | pick | rank | review | run | serve
 ├── events.py            # CandidateEvent dataclass + candidates.json (de)serialization
 ├── pipeline.py          # stage orchestration + workdir layout
 ├── ffmpeg.py            # ffmpeg/ffprobe discovery, probe, frame extract/crop, re-encode cut, concat
 ├── players.py           # moving-color roster, pick, presence rank (pure stdlib over PPM frames)
+├── webapp/
+│   ├── __init__.py      # serve() entry point wired by cli.py
+│   ├── server.py        # ThreadingHTTPServer handler: multipart parse, AppState, all routes
+│   └── index.html       # single-page app: upload form, clip review, labeler panel (M/O keys)
 └── detectors/
     ├── __init__.py      # registry: get_detector(name), DetectorError types
     ├── manual.py        # CSV/JSON timestamp file → events (no ML deps)
@@ -147,6 +151,59 @@ badge and score (when `ranking.json` exists), the suggested `confirm --keep` com
 ready to copy, and an "already confirmed" section. It is a *lens* over the workdir, not
 state: regenerate any time, `confirm` still moves files, drag-to-`confirmed/` still works.
 
+## Web UI (`webapp/server.py` + `webapp/index.html`)
+
+`hoopclips serve` starts a stdlib `ThreadingHTTPServer` (default `127.0.0.1:8765`) and
+serves one HTML page that drives the existing pipeline functions over JSON/multipart HTTP.
+Single user, localhost only; no build step, no third-party runtime.
+
+Routes: `GET /` (index page), `GET /api/state` (JSON snapshot), `POST /api/upload`
+(multipart video + timestamps → detect + cut + players → snapshot), `POST /api/confirm`
+(`{"keep":"1,3-5"}`), `POST /api/assemble` (→ reel.mp4), `GET /media/<rel>` (clips +
+thumbnails, HTTP range support for `<video>` seeking), `GET /reel`.
+
+### Client-side labeler
+
+The labeler panel in `index.html` lets the user mark basket timestamps directly in the
+browser rather than sourcing them from a scorebook app.
+
+**Key design choices:**
+
+- **Object-URL local playback** — when the user drops a video file, the browser assigns
+  it a `blob:` object URL (`URL.createObjectURL`). The `<video id="labelVideo">` element
+  plays that URL directly from disk; no bytes are uploaded to the server until the user
+  hits **Upload + detect**. This keeps even large game files fast to play.
+- **`M` / `O` mark keys** — pressing `M` records `{ t: video.currentTime, note: "" }`;
+  pressing `O` records `{ t, note: "opponent" }`. The listener is only active while the
+  labeler panel is visible, so keys don't fire during normal clip review.
+- **Nudge + replay** — each mark in the sidebar has −2s / −½s / +½s / +2s buttons
+  (clamped to `[0, video.duration]`) and a ⏪5s replay button (seeks to `t − 5` and
+  calls `video.play()`). These let the user fine-tune a mark without rewatching the
+  whole segment.
+- **The marks → `#timestamps` seam** — clicking **Export labels.csv** triggers a
+  browser-side CSV download of the current marks. The marks are also auto-populated
+  into the timestamps textarea: when the user proceeds to **Upload + detect**, the
+  server's `_materialize_timestamps` reads that textarea, writes it to disk as the
+  input file, and feeds it to the manual detector — the unchanged upload/detect flow
+  handles everything from that point.
+- **`labels.csv` persist** — `_materialize_timestamps` always writes `labels.csv` to the
+  workdir alongside the active detector input file. The CSV is the ground-truth artifact
+  for future training: if the user re-uploads with new timestamps, the file is overwritten
+  to reflect the final labeling session.
+
+**What is and isn't automated-verified:**
+
+- The server's `labels.csv` persist logic is covered by `tests/test_webapp.py`
+  (`test_materialize_timestamps_writes_labels_csv`,
+  `test_materialize_timestamps_labels_csv_from_json_escapes_notes`).
+- The full upload → confirm → assemble path is covered by
+  `test_full_flow_upload_confirm_assemble` in the same file (real HTTP, real ffmpeg,
+  real video).
+- The in-browser marking itself (key events, object-URL playback, nudge/replay, Export
+  button) is **not covered by an automated test** — the repo has no JS test runner.
+  That path is verified manually against a real browser; the only server-side artifact it
+  produces (`labels.csv`) is what pytest covers.
+
 ## Dataset capture (`dataset.py`, on confirm)
 
 `confirm` also persists the human's keep/reject decisions as training data for the future
@@ -205,3 +262,6 @@ codes — keeps the library usable programmatically.
 | **Benchmark vs human ground truth, not vs Gemini (2026-06-13)** | Gemini's own recall is unverified; local-vs-Gemini agreement only proves local copied Gemini's errors. Both scored against human labels on held-out games |
 | **Audio detector removed (2026-06-13)** | Quiet-gym footage has no crowd-noise signal — audio gave no recall, and recall failure is unrecoverable. Deleted entirely (IDEA-016), not even a re-ranker; visual is the replacement |
 | **Dataset capture on confirm (2026-06-13)** | The confirm step's keep/reject already produces labels; persist them (manifest + crops) for the visual classifier. Automatic with a `--no-dataset` opt-out, gitignored, best-effort, idempotent upsert |
+| **Object-URL labeler, no pre-upload (2026-06-14)** | Video plays via `blob:` URL — no server round-trip to label. Marks feed the unchanged `_materialize_timestamps` seam, so the labeler adds zero server-side surface area. |
+| **labels.csv as ground-truth artifact (2026-06-14)** | The labeler's export and the server's persist write identical CSV; one artifact covers export, re-import, and future training input |
+| **No JS test runner (2026-06-14)** | The labeler JS is browser-verified only; the server-side `labels.csv` persist (the only labeler-to-server contract) has a pytest test. Adding a headless JS suite is a documented follow-on. |

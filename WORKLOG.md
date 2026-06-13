@@ -312,3 +312,45 @@ detector notes), 27 crop PNGs (9×3, real 320×180 RGB), and a re-capture left t
 rows — the idempotent upsert holds on real data. (audio detector used only as a convenient
 candidate source for the smoke test; per the visual-main re-scope it is not the intended
 production detector for quiet-gym footage.)
+
+## 2026-06-14 — LM1–LM6: label-mode feature complete; LM7 smoke + docs
+
+The label-mode branch adds a client-side game labeler to the existing `hoopclips serve`
+web UI. The feature was built across LM1 (merge of IDEA-018, the web app itself) through
+LM6 in six tasks:
+
+- LM1: merged the `webapp/` package (`server.py` + `index.html`) from master into the
+  `label-mode` branch as the base.
+- LM2: `server.py` — `_materialize_timestamps` persists `labels.csv` to the workdir on
+  every upload (server-side ground-truth artifact).
+- LM3: `index.html` — labeler panel (toggle, layout, `<video id="labelVideo">`,
+  speed control) with object-URL local playback.
+- LM4: `index.html` — `M`/`O` mark keys, marks sidebar showing live timestamps.
+- LM5: `index.html` — per-mark nudge (±0.5 s / ±2 s, clamped) and ⏪5s replay-from-5s button.
+- LM6: `index.html` + `tests/test_webapp.py` — Export labels.csv button (browser-side CSV
+  download); two new pytest helpers covering the `labels.csv` persist path (plain-text
+  timestamps and JSON with comma-in-note escaping).
+
+LM7 (this entry) is verification and docs only — no feature code changed.
+
+Server smoke test (real output, `hoopclips serve --workdir /tmp/lm7 --no-browser`, then
+killed after):
+
+- `GET /` → HTTP 200; page HTML contained: `labelVideo`, `labelerPanel`,
+  `exportCsvBtn`, "Export labels.csv", "Drop a video file here". All five present.
+- `POST /api/upload` with `demo/game.mp4` + two timestamps →
+  `detected 2 candidate event(s)`, `cut 2 candidate clip(s) into /tmp/lm7/review`,
+  2 clips in the response; roster returned. Detect + cut pipeline ran end-to-end.
+- `POST /api/confirm {"keep":"1"}` → 1 confirmed clip, 1 remaining under review.
+- `POST /api/assemble {}` → `{"reel": "/reel"}`.
+- `GET /reel` → HTTP 200, 76,485 bytes (real MP4 stream).
+- `/tmp/lm7/labels.csv` present and correct:
+  `00:05, first make` / `00:12, second make`.
+
+The in-browser marking (key events, object-URL playback, nudge/replay, Export button) is
+not covered by an automated test — there is no JS test runner in this repo. That path is
+verified manually in a real browser. The server-side `labels.csv` persist is covered by
+pytest (`test_materialize_timestamps_writes_labels_csv`,
+`test_materialize_timestamps_labels_csv_from_json_escapes_notes`).
+
+Full suite (real output): `71 passed in 14.68s`

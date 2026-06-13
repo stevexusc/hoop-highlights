@@ -86,6 +86,25 @@ player, hit **Confirm kept clips** (dataset capture fires automatically, as with
 then **Assemble reel** to concat them and play the result inline. Single user, localhost
 only.
 
+### Label a game in the browser
+
+If you don't have timestamps yet, the UI includes a built-in labeler — no scorebook app
+required. Drop your video file in the upload area, then click **or label it in the
+browser**. The video plays locally (no upload to the server):
+
+- Press **`M`** at the moment of each made basket — your player's or the team's,
+  depending on what you're capturing.
+- Press **`O`** for an opponent basket (marks it with an `opponent` note so you can
+  filter later).
+- Use the **−2s / −½s / +½s / +2s** nudge buttons to fine-tune a mark's timestamp, or
+  **⏪5s** to jump back 5 seconds and replay around it.
+- The live sidebar shows every mark as you add them.
+
+When you're done, hit **Export labels.csv** to download the timestamps, or paste them
+into the timestamps box and click **Upload + detect** to run the full pipeline directly.
+The server also persists the marks as `labels.csv` in the workdir on upload — that file
+is the ground-truth artifact for training the local visual detector later.
+
 > **Google Drive link?** Neither the browser nor an API can read a Drive file directly —
 > download it first (it must be "anyone with the link"), then drop the downloaded file.
 > A built-in "paste a Drive share URL" download path is a documented follow-on, not in
