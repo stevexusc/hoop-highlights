@@ -7,7 +7,7 @@ from pathlib import Path
 
 from hoopclips import ffmpeg, players
 from hoopclips.detectors import get_detector
-from hoopclips.events import CandidateEvent, load_events, save_events
+from hoopclips.events import CandidateEvent, load_events, save_events, video_signature
 
 
 class PipelineError(ValueError):
@@ -25,7 +25,7 @@ def detect(video: Path, detector_name: str, workdir: Path, **options) -> list[Ca
         raise PipelineError(
             f"no candidate events produced by detector {detector_name!r} — nothing to cut"
         )
-    save_events(events, Path(workdir) / "candidates.json")
+    save_events(events, Path(workdir) / "candidates.json", video=video_signature(video))
     return events
 
 

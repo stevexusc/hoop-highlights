@@ -17,16 +17,31 @@ class CandidateEvent:
     note: str = ""
 
 
-def save_events(events: list[CandidateEvent], path: Path) -> None:
+def video_signature(video: Path) -> dict:
+    """Return a stable identity dict for *video* derived from its filesystem metadata."""
+    video = Path(video)
+    stat = video.stat()
+    return {"name": video.name, "size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+
+
+def save_events(events: list[CandidateEvent], path: Path, video: dict | None = None) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {"version": 1, "events": [asdict(e) for e in sorted(events, key=lambda e: e.t)]}
+    payload: dict = {"version": 1, "events": [asdict(e) for e in sorted(events, key=lambda e: e.t)]}
+    if video is not None:
+        payload["video"] = video
     path.write_text(json.dumps(payload, indent=2) + "\n")
 
 
 def load_events(path: Path) -> list[CandidateEvent]:
     data = json.loads(Path(path).read_text())
     return [CandidateEvent(**item) for item in data["events"]]
+
+
+def load_video(path: Path) -> dict | None:
+    """Return the video identity dict stored in *path*, or ``None`` if absent."""
+    data = json.loads(Path(path).read_text())
+    return data.get("video")
 
 
 def parse_timecode(raw: str) -> float:
