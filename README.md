@@ -99,7 +99,7 @@ time,note
 | name | what it does |
 |---|---|
 | `manual` | timestamps from CSV/JSON — always works, no dependencies |
-| `audio` | **fully automatic**: finds sustained loudness peaks (crowd cheers, buzzer) from the video's own audio via ffmpeg — no ML, no network. Over-generates by design; the confirm step filters. |
+| `audio` | automatic: finds sustained loudness peaks (crowd cheers, buzzer) from the video's own audio via ffmpeg — no ML, no network. ⚠️ **Depends on crowd noise — unreliable in a quiet gym** (low recall, which the confirm step can't recover). Being demoted to a secondary cue; the planned primary automatic detector is visual (see `docs/ARCHITECTURE.md`). |
 | `gemini` | Gemini video understanding finds made baskets; needs `GEMINI_API_KEY`. ⚠️ Use a **paid-tier** key for youth footage — the free tier may train on uploads. |
 | `stub` | fixed events, for tests |
 

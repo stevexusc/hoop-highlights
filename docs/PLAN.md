@@ -167,17 +167,84 @@ invocation (`fps=1/gap`, two PPMs on one pipe) instead of two seeks. Expected ~2
 players/rank wall time; proven by `benchmarks/run.py` against the round-3 row. No
 behavior change — existing scenarios stay the spec; the benchmark is the measure.
 
-## Round 5 — training mode: label a game, tune detection on it (planned 2026-06-12, not started)
+## Long-term vision (revised 2026-06-13 — visual-main)
 
-The "actual use" gap analysis found one blocking unknown: audio-detector recall on real
-footage is unmeasured, because no game has ground-truth labels. Training mode closes the
-loop — the human labels a game once, the tool turns those labels into both a perfect reel
-for that game and tuned detector settings for future games at the same venue.
+*Supersedes the implicit "tune the audio detector" direction of the original Round 5.
+Decided with Steve across the 2026-06-13 session.*
 
-What "training" means here, honestly: parameter fitting (threshold, cooldown) against
-your labels — no ML, no model files, nothing learned beyond two numbers and their
-provenance. A tuned profile captures one gym's acoustics; expect to re-train per venue,
-not per game.
+**North star:** a fully local, zero-cost, zero-upload detector that finds made baskets on
+fixed-camera gym footage about as accurately as Gemini does — so the recurring pipeline never
+leaves the user's machine, and Gemini is needed only to bootstrap it.
+
+**Why visual, not audio.** The `audio` detector's entire premise is crowd noise marking the
+moment. The target footage is quiet rec/youth gym games with few spectators — there is no
+reliable loudness signal, and no threshold tuning recovers a signal that isn't there. Worse,
+audio fails on *recall*, and recall failure is unrecoverable in this pipeline: the
+human-confirm step can reject a bad clip but cannot confirm a make that was never detected and
+never cut. So audio is demoted to an optional secondary cue (a ±-few-seconds coincidence
+re-ranker), never the primary detector for this venue.
+
+**The signal lives in the picture.** On fixed-camera footage the make signal is visual: the
+ball passing through a static rim region + net motion (rim-ROI CV), or — when a scoreboard is
+on camera — a score increment (scoreboard OCR), which gives near-perfect timing for free.
+These were "extension points"; they are now the **primary local target**. Research backs it: a
+make/miss clip classifier on real footage reaches ~90 %+ (Basketball-51 / ACA-Net). The
+realistic local end-state is that **small clip classifier**, not a heavy local multimodal LLM.
+
+**Gemini's role: bootstrap, then retire.** Don't run Gemini on every game (upload + tokens +
+privacy exposure every time). Run it on a *few* games to draft candidate timestamps; the human
+corrects them in the labeling page into ground truth. That accumulates a labeled dataset over a
+handful of games, which trains the local visual detector. Once local matches Gemini, Gemini
+drops out of the routine path.
+
+**Prove it before claiming it — against ground truth, not against Gemini.** Gemini is *not*
+ground truth (its own recall on amateur footage is unverified). Comparing local-vs-Gemini
+agreement only proves local learned Gemini's mistakes. So score BOTH Gemini and the local
+detector against the human-confirmed labels (P / R / F1, with a temporal-match tolerance), on
+held-out games not used for tuning. Pre-register the bar (e.g. local recall within N points of
+Gemini's, both vs truth). The claim is then defensible: *"local matches Gemini's F1 against
+ground truth at \$0/game and zero upload"* — equal accuracy **plus** free **plus** private.
+
+**Training data is a byproduct we must capture.** The human-confirm step already produces
+labels for free — every candidate is kept (a real make) or discarded. Today the workdir is
+transient and that signal is thrown away. The data-collection phase must persist, per game: the
+candidate clip/frames + its kept/discarded label (the truth) + Gemini's prediction (to measure
+Gemini) + a venue/game id. **Train on the human labels, never on Gemini's output** — the latter
+just distills Gemini's errors into a smaller model.
+
+**Privacy escalates with retention.** A one-off reel is transient; a retained multi-game
+dataset of youth footage is a real data-governance commitment (storage, consent, retention).
+Decide this deliberately before accumulating, not after.
+
+### Sequence
+
+1. **Bootstrap** — run Gemini on a few games → human-correct into ground-truth labels (the
+   labeling page, below).
+2. **Capture** — persist labeled clips + predictions + venue id as a growing dataset.
+3. **Measure** — benchmark Gemini and the current local detector against the labels on held-out
+   games; this immediately quantifies Gemini's real recall *and* audio's quiet-gym failure.
+4. **Build the visual detector** — scoreboard-OCR first if the score is on camera (cheapest,
+   near-perfect timing); else rim-ROI CV + a make/miss clip classifier.
+5. **Claim + retire Gemini** when local's truth-measured F1 catches Gemini's at \$0 and no upload.
+
+## Round 5 — label a game + ground-truth benchmark (re-scoped 2026-06-13; not started)
+
+> **Re-scoped 2026-06-13.** Originally "label a game → tune the audio detector." Per the
+> long-term vision above, the local target is now **visual**, not audio. What survives
+> unchanged: the `label` page (ground-truth labels are needed for *every* detector) and
+> benchmark integration. What changes: the detector this data trains toward is the visual one
+> (scoreboard-OCR / rim-ROI CV + a make/miss clip classifier), and the audio `train` sweep is
+> demoted to a **diagnostic** — its job is now to *prove* audio's quiet-gym recall is poor (a
+> valid, expected negative), not to deliver automation.
+
+The immediate blocking unknown is unchanged: no game has ground-truth labels, so neither
+Gemini's recall nor any local detector's accuracy is measurable. Labeling one game closes that —
+and per the dual-use insight below, the same pass also yields the definitive reel for that game.
+
+What the audio `train` sweep means, honestly: parameter fitting (threshold, cooldown) against
+your labels — no ML, no model files, nothing learned beyond two numbers. A tuned profile
+captures one gym's acoustics, and for a quiet gym the honest outcome is "this doesn't work
+here" — which is exactly the diagnostic we want before investing in the visual detector.
 
 ### The dual-use labels insight
 
@@ -212,7 +279,9 @@ cheap (the confirm step eats them) while a missed make is the worst failure. Rep
 top combos as a table (P / R / F2 / events), the default-settings row for comparison,
 and a plain-language verdict. If even the best combo has poor recall, say so explicitly
 and recommend the manual path for this venue — a truthful "audio does not work in this
-gym" is a valid and valuable training outcome.
+gym" is a valid and valuable training outcome. Per the 2026-06-13 re-scope this negative is
+the *expected* result for quiet-gym footage; the path to automation there is the visual
+detector, not a tuned audio threshold. `train` stays only as the diagnostic that proves it.
 
 Output: `<workdir>/tuning.json` — recommended threshold + cooldown, plus provenance
 (video identity, labels file, scores, git SHA, date).
@@ -223,11 +292,14 @@ Explicit opt-in flag (no magic auto-discovery): detect loads the tuned threshold
 cooldown and reports that it is using them. Tuned profiles are plain files — copy one
 between workdirs for games at the same venue.
 
-### 4. Benchmark integration
+### 4. Benchmark integration — measure every detector against ground truth
 
-When `demo/game_long.labels.csv` exists, benchmarks/run.py gains a real-accuracy suite:
-P / R / F2 of the audio detector (default and tuned) on real footage — the column that
-has been missing since round 3. Requires Steve to label the 6.9-minute demo game once
+When `demo/game_long.labels.csv` exists, benchmarks/run.py gains a real-accuracy suite that
+scores **every** detector against the human labels (not against each other): P / R / F1 (and
+recall-weighted F2) with a temporal-match tolerance, plus a **cost column** (\$/game and upload
+bytes — Gemini is non-zero, local is zero). Both Gemini and the local detector are scored on the
+**same labels**, on held-out games not used for any tuning. This is the scorecard that decides
+when local catches Gemini (see the long-term vision). Requires Steve to label the demo game once
 (~7 minutes of watching); the agent cannot honestly produce these labels.
 
 ### BDD scenarios (red first, as always)

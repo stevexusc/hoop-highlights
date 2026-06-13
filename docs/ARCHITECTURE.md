@@ -88,6 +88,12 @@ class Detector(Protocol):
   to the same window. Known sensitivity: events whose gap is *near* the 8 s cooldown can
   merge or split when window alignment shifts (seek phase) — observed as 20→19 events on
   the demo file, a borderline pair 9.3 s apart; harmless because confirm filters anyway.
+  **Venue limitation (2026-06-13): audio's whole premise is crowd noise.** In a quiet
+  rec/youth gym there is no reliable loudness signal tied to makes, so recall collapses —
+  and recall failure is unrecoverable here (confirm can reject a bad clip but cannot restore
+  an undetected make). Audio is therefore demoted to an optional secondary re-ranker; the
+  primary local detector is now visual (see "Visual detectors" below and PLAN.md long-term
+  vision).
 - **gemini** — implements the research's "Gemini-only" pipeline shape: upload via File API,
   ask for made-basket timestamps as JSON, parse. Gated on `GEMINI_API_KEY`; raises
   `DetectorUnavailableError` with guidance otherwise. **Privacy (research finding): the free
@@ -96,15 +102,27 @@ class Detector(Protocol):
   verify pass; the demo implementation processes a single request and applies generous
   padding instead (documented limitation).
 
-### Extension points (documented, not built — see PLAN.md scope)
+### Visual detectors — the primary local target (visual-main, 2026-06-13)
 
+Per the 2026-06-13 re-scope (see PLAN.md "Long-term vision"), these are no longer mere
+extension points: on fixed-camera quiet-gym footage the make signal is visual, so a visual
+detector is the planned path to local, zero-upload automation. **Build order: scoreboard-OCR
+first** when the score is on camera (near-perfect timing, cheapest), **else rim-ROI CV** plus a
+make/miss clip classifier (research: ~90 % on Basketball-51 / ACA-Net). Both still slot in
+behind the same `Detector` contract returning `CandidateEvent`s. Gemini bootstraps their
+training labels and is retired once they match it against ground truth (never against Gemini
+itself — agreement ≠ accuracy).
+
+- **scorebug-ocr** — ScoreSight (MIT) + ~30-line score-change wrapper. A score delta gives
+  event type (+1/+2/+3), team, and exact timing for free. Pad cuts ~12 s backwards (manual
+  scorebugs lag the basket). *First choice when the scoreboard is in frame.*
 - **rim-roi** — YOLO ball+rim + static rim ROI trigger for fixed-camera footage
   (research: real-game recall 0.97 / precision 0.44 → pair with a second-stage rim-crop
-  classifier, e.g. trained on Basketball-51). Slots in as `detectors/rim_roi.py` returning
-  the same `CandidateEvent` list; AGPL note: Ultralytics is AGPL-3.0.
-- **scorebug-ocr** — ScoreSight (MIT) + ~30-line score-change wrapper for livestream
-  recordings; score delta gives event type (+1/+2/+3) and team for free. Pad cuts ~12 s
-  backwards (manual scorebugs lag the basket).
+  make/miss classifier, e.g. trained on Basketball-51). Slots in as `detectors/rim_roi.py`
+  returning the same `CandidateEvent` list; AGPL note: Ultralytics is AGPL-3.0.
+- Cost of the switch: visual is no longer stdlib-only (needs OpenCV / a small model) and
+  requires marking the rim region once per camera setup — accepted, because it is the only
+  approach with the signal actually present in quiet-gym footage.
 
 ## Player roster → pick → rank (`players.py`, round 3)
 
@@ -177,3 +195,7 @@ codes — keeps the library usable programmatically.
 | Benchmark appends, never overwrites | `benchmarks/RESULTS.md` + per-run JSON with git SHA make every change comparable |
 | review.html = lens, not state | Confirm still moves files; the page is regenerable and needs no server |
 | Roster evidence over filtering | 3 thumbnails + ball hint inform the human pick; nothing is silently dropped from the roster |
+| **Visual-main (2026-06-13)** | Target footage is quiet gyms; audio's crowd-noise premise gives no recall there, and recall failure is unrecoverable. The signal is visual (rim/net or scoreboard) |
+| **Gemini = bootstrap, not engine (2026-06-13)** | Upload + tokens + privacy cost every game; instead run it on a few games to draft labels, then retire once a local visual detector matches it |
+| **Benchmark vs human ground truth, not vs Gemini (2026-06-13)** | Gemini's own recall is unverified; local-vs-Gemini agreement only proves local copied Gemini's errors. Both scored against human labels on held-out games |
+| **Audio demoted to secondary re-ranker (2026-06-13)** | Kept as an optional ±-few-seconds coincidence cue; no longer a path to automation for quiet-gym footage |
