@@ -14,6 +14,10 @@ game.mp4 ──detect──▶ candidates.json ──cut──▶ review/*.mp4 �
                                        review.html ┘   (optional: every clip + verdict on one page)
 ```
 
+Confirming a game also writes the human's keep/reject decisions — a labeled `manifest.jsonl`
+plus crop frames — into a central `dataset/` (opt out with `hoopclips confirm --no-dataset`).
+That corpus feeds the planned local visual detector; see `docs/ARCHITECTURE.md`.
+
 ## Install
 
 ```bash

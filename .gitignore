@@ -4,6 +4,7 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 out/
+dataset/
 *.mp4
 !fixtures/**/*.mp4
 .DS_Store

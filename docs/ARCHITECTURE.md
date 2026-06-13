@@ -33,7 +33,7 @@ src/hoopclips/
 ```
 <workdir>/
 ├── candidates.json      # detect output: list of CandidateEvent
-├── clips.json           # cut output: clip filename → event mapping
+├── clips.json           # cut output: per-clip {index, t, start, pre, post} — event offset within each clip
 ├── cache/
 │   └── audio_scan.json  # per-segment loudness timelines, keyed by video size+mtime (resume)
 ├── players.json         # players output: roster of moving colors + the picked player
@@ -160,6 +160,25 @@ badge and score (when `ranking.json` exists), the suggested `confirm --keep` com
 ready to copy, and an "already confirmed" section. It is a *lens* over the workdir, not
 state: regenerate any time, `confirm` still moves files, drag-to-`confirmed/` still works.
 
+## Dataset capture (`dataset.py`, on confirm)
+
+`confirm` also persists the human's keep/reject decisions as training data for the future
+visual classifier (see PLAN.md "Long-term vision"). For each decided clip it appends a row to a
+central `dataset/manifest.jsonl` — one JSON object per labeled event: `game_id`, the
+source-video identity, `event_index`, `t`, `label` (`make` for kept clips, `non_make` for those
+left in `review/`), detector + confidence + note, the crop `frames`, optional `venue`,
+`captured_at` — and writes a few downscaled crop frames per event under
+`dataset/<game_id>/<clip>/fNN.png`, extracted from the already-cut clip MP4s at the event
+offset read from `clips.json` (Approach A — no need to re-open the original video).
+
+- **Automatic but opt-out**: runs at the end of `confirm`; skip with `--no-dataset`. The dir
+  resolves to `$HOOPCLIPS_DATASET` else `dataset/` (gitignored), overridable with `--dataset`.
+- **Best-effort**: a frame-extraction failure logs a warning and never fails `confirm`.
+- **Idempotent upsert** keyed by `(video size, mtime, event_index)` — or `(game_id, index)` when
+  no video identity is recorded: re-running `confirm` corrects rows instead of duplicating, so
+  the manifest always reflects the final keep/reject state.
+- **Local only** — nothing is uploaded; retaining youth-footage crops is a deliberate local act.
+
 ## ffmpeg strategy (research §C1, verified patterns)
 
 - **Cut**: `ffmpeg -ss <start> -i <video> -t <dur> -c:v libx264 -preset veryfast -c:a aac`
@@ -199,3 +218,4 @@ codes — keeps the library usable programmatically.
 | **Gemini = bootstrap, not engine (2026-06-13)** | Upload + tokens + privacy cost every game; instead run it on a few games to draft labels, then retire once a local visual detector matches it |
 | **Benchmark vs human ground truth, not vs Gemini (2026-06-13)** | Gemini's own recall is unverified; local-vs-Gemini agreement only proves local copied Gemini's errors. Both scored against human labels on held-out games |
 | **Audio demoted to secondary re-ranker (2026-06-13)** | Kept as an optional ±-few-seconds coincidence cue; no longer a path to automation for quiet-gym footage |
+| **Dataset capture on confirm (2026-06-13)** | The confirm step's keep/reject already produces labels; persist them (manifest + crops) for the visual classifier. Automatic with a `--no-dataset` opt-out, gitignored, best-effort, idempotent upsert |

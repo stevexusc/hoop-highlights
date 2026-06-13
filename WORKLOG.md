@@ -265,3 +265,38 @@ Real output:
 ```
 38 passed in 8.41s
 ```
+
+## 2026-06-13 — feature: dataset capture on confirm (visual-main bootstrap)
+
+Built the dataset-capture feature via brainstorm → spec → plan → subagent-driven execution
+(6 TDD tasks, fresh implementer + spec review + code-quality review each). Branch
+`dataset-capture`. Spec/plan kept local under `docs/superpowers/` (git-excluded).
+
+**What it does:** `confirm` now persists the human's keep/reject decisions as training data for
+the future local visual detector. Each decided clip becomes a row in a central
+`dataset/manifest.jsonl` (`game_id`, source-video identity, `event_index`, `t`, `label`
+make/non_make, detector + confidence + note, crop `frames`, optional `venue`, `captured_at`)
+plus a few downscaled crop frames under `dataset/<game_id>/<clip>/fNN.png`. Automatic with a
+`--no-dataset` opt-out (also `--dataset <dir>` / `--venue`); best-effort (never fails confirm);
+idempotent upsert so re-confirming corrects rather than duplicates; local-only + gitignored.
+
+**Tasks (each red→green→commit, two-stage reviewed):**
+1. `candidates.json` stamps source-video identity (`events.video_signature`/`load_video`).
+2. `cut` writes `clips.json` (event offset within each clip — also closed a doc/code drift).
+3. `ffmpeg.save_frame` (downscaled PNG at a timestamp).
+4. `dataset.py` — `capture()` core: labeled manifest + crops, idempotent upsert (crops pulled
+   from the already-cut clips, Approach A — no re-open of the original video).
+5. Wired `confirm` → `capture` + CLI flags; autouse test fixture redirects `$HOOPCLIPS_DATASET`
+   to a tmp dir so no test litters the repo.
+6. gitignore + docs + this entry.
+
+**Review caught (and fixed):** `save_events` emitting `"video": null` instead of omitting the
+key (T1); a duplicate test fixture vs the shared `game_video` (T2); a misplaced `glob` guard +
+fragile index parse + a missing stale-clip test (T4); `import sys` inside an `except` + a
+trivially-passing `--no-dataset` assertion (T5).
+
+Real output:
+
+```
+54 passed in 11.34s
+```
