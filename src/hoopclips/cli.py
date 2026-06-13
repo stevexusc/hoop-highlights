@@ -72,6 +72,11 @@ def _build_parser() -> argparse.ArgumentParser:
     review = sub.add_parser("review", help="render <workdir>/review.html — all clips on one page")
     review.add_argument("--workdir", required=True, type=Path)
 
+    verify = sub.add_parser("verify", help="Gemini per-candidate check — keep only confirmed makes")
+    verify.add_argument("--video", required=True, type=Path)
+    verify.add_argument("--workdir", required=True, type=Path)
+    verify.add_argument("--frames", type=int, default=3, help="frames sampled per candidate (default 3)")
+
     run = sub.add_parser("run", help="detect + cut in one step")
     _add_detect_arguments(run)
     run.add_argument("--pre", type=float, default=3.0)
@@ -118,6 +123,8 @@ def main(argv: list[str] | None = None) -> int:
             pipeline.rank(args.video, args.workdir)
         elif args.command == "review":
             pipeline.review(args.workdir)
+        elif args.command == "verify":
+            pipeline.verify(args.video, args.workdir, frames=args.frames)
         elif args.command == "run":
             events = pipeline.detect(args.video, args.detector, args.workdir, **_detect_options(args))
             print(f"detected {len(events)} candidate event(s)")

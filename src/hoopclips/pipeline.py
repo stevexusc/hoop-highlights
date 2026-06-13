@@ -8,7 +8,7 @@ from pathlib import Path
 
 from hoopclips import dataset, ffmpeg, players
 from hoopclips.detectors import get_detector
-from hoopclips.events import CandidateEvent, load_events, save_events, video_signature
+from hoopclips.events import CandidateEvent, load_events, load_video, save_events, video_signature
 
 
 class PipelineError(ValueError):
@@ -27,6 +27,34 @@ def detect(video: Path, detector_name: str, workdir: Path, **options) -> list[Ca
         )
     save_events(events, Path(workdir) / "candidates.json", video=video_signature(video))
     return events
+
+
+def verify(video: Path, workdir: Path, *, frames: int = 3, model: str | None = None) -> list[CandidateEvent]:
+    """Gemini per-candidate verify pass — keep only candidates confirmed as made baskets,
+    rewriting candidates.json in place. Leaves it untouched if zero are confirmed."""
+    video, workdir = Path(video), Path(workdir)
+    if not video.exists():
+        raise PipelineError(f"video not found: {video}")
+    candidates = workdir / "candidates.json"
+    if not candidates.exists():
+        raise PipelineError(f"no candidates.json in {workdir} — run detect first")
+    from hoopclips.detectors import DetectorError, gemini_verify
+
+    events = load_events(candidates)
+    kwargs: dict = {"frames": frames}
+    if model:
+        kwargs["model"] = model
+    try:
+        kept = gemini_verify.verify_events(video, events, **kwargs)
+    except DetectorError as exc:
+        raise PipelineError(str(exc)) from exc
+    if not kept:
+        raise PipelineError(
+            f"Gemini verified 0 of {len(events)} candidate(s) as makes — candidates.json left unchanged"
+        )
+    save_events(kept, candidates, video=load_video(candidates))
+    print(f"verified {len(kept)} of {len(events)} candidate(s) as makes → {candidates}")
+    return kept
 
 
 def cut(video: Path, workdir: Path, pre: float = 3.0, post: float = 2.0) -> list[Path]:

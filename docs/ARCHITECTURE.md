@@ -78,6 +78,17 @@ class Detector(Protocol):
   verify pass; the demo implementation processes a single request and applies generous
   padding instead (documented limitation).
 
+### Verify pass (`detectors/gemini_verify.py`, `verify` stage)
+
+The documented "per-event verify pass" for the whole-video detector's unreliability, and a
+precision filter for ANY detector's candidates. `verify_events(video, events)` extracts a few
+frames (default 3) around each candidate, sends them inline to Gemini with a "was this a made
+basket?" prompt, and keeps only confirmed makes (with the verify confidence attached). The
+`hoopclips verify` stage rewrites `candidates.json` in place to the confirmed subset (left
+untouched if zero are confirmed). Gated on `GEMINI_API_KEY`, frames-inline (no Files API
+upload), best-effort per frame. Privacy: still sends youth-footage frames to Gemini — a local
+VLM is the offline equivalent (research follow-up).
+
 ### Visual detectors — the primary local target (visual-main, 2026-06-13)
 
 Per the 2026-06-13 re-scope (see PLAN.md "Long-term vision"), these are no longer mere
