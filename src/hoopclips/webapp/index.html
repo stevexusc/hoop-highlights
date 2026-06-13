@@ -229,6 +229,14 @@ function fmtTime(s) {
   return m + ":" + sec;
 }
 
+/**
+ * Clamp t+delta to [0, duration].
+ * NOTE: LM6 will replace this with a shared pure nudge fn — keep it isolated here.
+ */
+function nudge(t, delta, duration) {
+  return Math.min(Math.max(t + delta, 0), duration);
+}
+
 /** Re-render #marksSidebar from current marks[]. */
 function renderMarks() {
   const sidebar = $("marksSidebar");
@@ -237,15 +245,29 @@ function renderMarks() {
     return;
   }
   sidebar.innerHTML = marks.map((mk, i) =>
-    `<div style="display:flex;align-items:center;gap:0.35rem;margin-bottom:0.45rem;">
-       <span style="flex:1;font-style:normal;color:var(--ink);">
-         <strong>${fmtTime(mk.t)}</strong><br>
-         <span style="color:var(--muted);font-size:0.78rem;">${mk.note}</span>
-       </span>
-       <button class="secondary" style="padding:0.15rem 0.4rem;font-size:0.72rem;"
-               data-jump="${i}" title="Jump to">▶</button>
-       <button class="secondary" style="padding:0.15rem 0.4rem;font-size:0.72rem;color:var(--deny);"
-               data-del="${i}" title="Delete">✕</button>
+    `<div style="margin-bottom:0.55rem;padding-bottom:0.45rem;border-bottom:1px solid var(--line);">
+       <div style="display:flex;align-items:center;gap:0.35rem;margin-bottom:0.3rem;">
+         <span style="flex:1;font-style:normal;color:var(--ink);">
+           <strong>${fmtTime(mk.t)}</strong><br>
+           <span style="color:var(--muted);font-size:0.78rem;">${mk.note}</span>
+         </span>
+         <button class="secondary" style="padding:0.15rem 0.4rem;font-size:0.72rem;"
+                 data-jump="${i}" title="Jump to mark">▶</button>
+         <button class="secondary" style="padding:0.15rem 0.4rem;font-size:0.72rem;color:var(--deny);"
+                 data-del="${i}" title="Delete">✕</button>
+       </div>
+       <div style="display:flex;gap:0.2rem;flex-wrap:wrap;">
+         <button class="secondary" style="padding:0.1rem 0.3rem;font-size:0.7rem;"
+                 data-nudge="${i}" data-delta="-2" title="−2 s">−2s</button>
+         <button class="secondary" style="padding:0.1rem 0.3rem;font-size:0.7rem;"
+                 data-nudge="${i}" data-delta="-0.5" title="−0.5 s">−½s</button>
+         <button class="secondary" style="padding:0.1rem 0.3rem;font-size:0.7rem;"
+                 data-nudge="${i}" data-delta="0.5" title="+0.5 s">+½s</button>
+         <button class="secondary" style="padding:0.1rem 0.3rem;font-size:0.7rem;"
+                 data-nudge="${i}" data-delta="2" title="+2 s">+2s</button>
+         <button class="secondary" style="padding:0.1rem 0.3rem;font-size:0.7rem;"
+                 data-replay="${i}" title="Seek to 5 s before mark and play">⏪5s</button>
+       </div>
      </div>`
   ).join("");
 
@@ -262,6 +284,23 @@ function renderMarks() {
       const idx = Number(btn.dataset.del);
       marks.splice(idx, 1);
       syncMarksToTextarea();
+    });
+  });
+  sidebar.querySelectorAll("[data-nudge]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const idx = Number(btn.dataset.nudge);
+      const delta = Number(btn.dataset.delta);
+      const vid = $("labelVideo");
+      marks[idx].t = nudge(marks[idx].t, delta, vid.duration || 0);
+      syncMarksToTextarea();
+    });
+  });
+  sidebar.querySelectorAll("[data-replay]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const idx = Number(btn.dataset.replay);
+      const vid = $("labelVideo");
+      vid.currentTime = Math.max(0, marks[idx].t - 5);
+      vid.play();
     });
   });
 }
