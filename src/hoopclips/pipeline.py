@@ -30,7 +30,7 @@ def detect(video: Path, detector_name: str, workdir: Path, **options) -> list[Ca
     return events
 
 
-def cut(video: Path, workdir: Path, pre: float = 8.0, post: float = 4.0) -> list[Path]:
+def cut(video: Path, workdir: Path, pre: float = 3.0, post: float = 2.0) -> list[Path]:
     video, workdir = Path(video), Path(workdir)
     if not video.exists():
         raise PipelineError(f"video not found: {video}")

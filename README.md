@@ -36,7 +36,7 @@ hoopclips detect --video game.mp4 --detector manual --timestamps makes.csv --wor
 # (or, with a paid-tier Gemini key: AI finds the made baskets for you)
 GEMINI_API_KEY=... hoopclips detect --video game.mp4 --detector gemini --workdir out/
 
-# 2. Cut padded candidate clips (default 8 s pre-roll, 4 s post-roll)
+# 2. Cut padded candidate clips (default 3 s pre-roll, 2 s post-roll)
 hoopclips cut --video game.mp4 --workdir out/
 
 # (or fully automatic, zero setup: audio-peak detection — crowd noise marks the moments)
