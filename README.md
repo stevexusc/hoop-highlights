@@ -39,9 +39,6 @@ GEMINI_API_KEY=... hoopclips detect --video game.mp4 --detector gemini --workdir
 # 2. Cut padded candidate clips (default 3 s pre-roll, 2 s post-roll)
 hoopclips cut --video game.mp4 --workdir out/
 
-# (or fully automatic, zero setup: audio-peak detection — crowd noise marks the moments)
-hoopclips detect --video game.mp4 --detector audio --workdir out/
-
 # 2.5 Check where you're up to at any point
 hoopclips status --workdir out/
 
@@ -67,17 +64,12 @@ hoopclips run --video game.mp4 --detector manual --timestamps makes.csv --workdi
 
 ## Large videos (real games are 100 MB – 5 GB)
 
-No stage ever loads the whole file: cut input-seeks, and the audio detector decodes the
-**audio stream only** (8× faster wall-clock on a 500 MB 1080p file), scanning in segments
-whose results are cached in `out/cache/` — an interrupted or repeated detect resumes
-instead of rescanning.
+No stage ever loads the whole file: `cut` input-seeks to each clip, and `--start/--end`
+confine detection to a slice of a long game.
 
 ```bash
-# scan in 10-min segments (default 600 s); re-running reuses finished segments
-hoopclips detect --video game.mp4 --detector audio --workdir out/ --segment-seconds 600
-
-# only look at part of the game (seconds or mm:ss) — works for audio and manual detectors
-hoopclips detect --video game.mp4 --detector audio --workdir out/ --start 12:00 --end 24:00
+# only look at part of the game (seconds or mm:ss)
+hoopclips detect --video game.mp4 --detector manual --timestamps makes.csv --workdir out/ --start 12:00 --end 24:00
 ```
 
 ## Player pick (research-honest)
@@ -103,7 +95,6 @@ time,note
 | name | what it does |
 |---|---|
 | `manual` | timestamps from CSV/JSON — always works, no dependencies |
-| `audio` | automatic: finds sustained loudness peaks (crowd cheers, buzzer) from the video's own audio via ffmpeg — no ML, no network. ⚠️ **Depends on crowd noise — unreliable in a quiet gym** (low recall, which the confirm step can't recover). Being demoted to a secondary cue; the planned primary automatic detector is visual (see `docs/ARCHITECTURE.md`). |
 | `gemini` | Gemini video understanding finds made baskets; needs `GEMINI_API_KEY`. ⚠️ Use a **paid-tier** key for youth footage — the free tier may train on uploads. |
 | `stub` | fixed events, for tests |
 

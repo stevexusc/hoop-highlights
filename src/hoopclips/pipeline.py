@@ -20,7 +20,6 @@ def detect(video: Path, detector_name: str, workdir: Path, **options) -> list[Ca
     if not video.exists():
         raise PipelineError(f"video not found: {video}")
     detector = get_detector(detector_name)
-    options.setdefault("cache_dir", Path(workdir) / "cache")
     events = detector.detect(video, **options)
     if not events:
         raise PipelineError(
@@ -154,7 +153,7 @@ def status(workdir: Path) -> None:
     print(f"  {n_review} clip(s) awaiting review")
     print(f"  {n_confirmed} confirmed clip(s)")
     if n_candidates == 0:
-        print("next: hoopclips detect --video <game.mp4> --detector manual|audio|gemini ...")
+        print("next: hoopclips detect --video <game.mp4> --detector manual|gemini ...")
     elif n_review == 0 and n_confirmed == 0:
         print("next: hoopclips cut --video <game.mp4> --workdir ...")
     elif n_confirmed == 0:

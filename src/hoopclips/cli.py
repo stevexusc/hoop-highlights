@@ -15,9 +15,6 @@ def _add_detect_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--detector", default="manual")
     parser.add_argument("--timestamps", type=Path, help="CSV/JSON file for the manual detector")
     parser.add_argument("--workdir", required=True, type=Path)
-    parser.add_argument("--segment-seconds", type=float, default=600.0,
-                        help="audio scan segment length; finished segments are cached in "
-                             "<workdir>/cache so re-runs resume (default 600)")
     parser.add_argument("--start", help="only detect from this time (seconds or mm:ss)")
     parser.add_argument("--end", help="only detect up to this time (seconds or mm:ss)")
 
@@ -84,7 +81,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _detect_options(args: argparse.Namespace) -> dict:
-    options: dict = {"segment_seconds": args.segment_seconds}
+    options: dict = {}
     if args.timestamps:
         options["timestamps"] = args.timestamps
     if args.start is not None:

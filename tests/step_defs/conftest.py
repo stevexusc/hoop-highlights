@@ -16,12 +16,6 @@ def given_game_video(ctx, game_video):
     ctx["video"] = game_video
 
 
-@given(parsers.parse("a synthetic game video with crowd-noise bursts at {t1:g} and {t2:g} seconds"))
-def given_burst_video(ctx, burst_video, t1, t2):
-    ctx["video"] = burst_video
-    ctx["burst_times"] = [t1, t2]
-
-
 @given("a placeholder video file")
 def given_placeholder_video(ctx):
     fake = ctx["tmp"] / "fake.mp4"
@@ -207,25 +201,6 @@ def when_status(ctx, invoke):
     _record(ctx, "status", invoke(["status", "--workdir", ctx["workdir"]]))
 
 
-@when(parsers.parse("I run detect with the audio detector and {seg:g} second segments"))
-def when_detect_segmented(ctx, invoke, seg):
-    argv = ["detect", "--video", ctx["video"], "--detector", "audio",
-            "--workdir", ctx["workdir"], "--segment-seconds", seg]
-    _record(ctx, "detect", invoke(argv))
-
-
-@when(parsers.parse("I run detect with the audio detector and {seg:g} second segments again"))
-def when_detect_segmented_again(ctx, invoke, seg):
-    when_detect_segmented(ctx, invoke, seg)
-
-
-@when(parsers.parse("I run detect with the audio detector from {start:g} to {end:g} seconds"))
-def when_detect_audio_window(ctx, invoke, start, end):
-    argv = ["detect", "--video", ctx["video"], "--detector", "audio",
-            "--workdir", ctx["workdir"], "--start", start, "--end", end]
-    _record(ctx, "detect", invoke(argv))
-
-
 @when(parsers.parse("I run detect with the manual detector from {start:g} to {end:g} seconds"))
 def when_detect_manual_window(ctx, invoke, start, end):
     argv = ["detect", "--video", ctx["video"], "--detector", "manual",
@@ -328,19 +303,6 @@ def then_reel_duration(ctx):
     expected = sum(probe_duration(c) for c in clips)
     actual = probe_duration(ctx["reel"])
     assert abs(actual - expected) < 1.0, f"reel {actual:.2f}s vs clips total {expected:.2f}s"
-
-
-@then(parsers.parse("each candidate event is within {tolerance:g} seconds of a known burst"))
-def then_events_near_bursts(ctx, tolerance):
-    from hoopclips.events import load_events
-
-    events = load_events(ctx["workdir"] / "candidates.json")
-    for event in events:
-        nearest = min(abs(event.t - burst) for burst in ctx["burst_times"])
-        assert nearest <= tolerance, (
-            f"event at t={event.t:.2f}s is {nearest:.2f}s from the nearest burst "
-            f"{ctx['burst_times']}"
-        )
 
 
 @then(parsers.parse('the output mentions "{text}"'))

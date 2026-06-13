@@ -27,7 +27,6 @@ class Detector(Protocol):
 
 
 def get_detector(name: str) -> Detector:
-    from hoopclips.detectors.audio import AudioPeakDetector
     from hoopclips.detectors.gemini import GeminiDetector
     from hoopclips.detectors.manual import ManualDetector
     from hoopclips.detectors.stub import StubDetector
@@ -36,7 +35,6 @@ def get_detector(name: str) -> Detector:
         ManualDetector.name: ManualDetector,
         StubDetector.name: StubDetector,
         GeminiDetector.name: GeminiDetector,
-        AudioPeakDetector.name: AudioPeakDetector,
     }
     try:
         return registry[name]()

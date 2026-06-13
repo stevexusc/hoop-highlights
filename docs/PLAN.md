@@ -172,6 +172,10 @@ behavior change — existing scenarios stay the spec; the benchmark is the measu
 *Supersedes the implicit "tune the audio detector" direction of the original Round 5.
 Decided with Steve across the 2026-06-13 session.*
 
+> **Update 2026-06-13 (IDEA-016):** the audio detector has since been **removed entirely**, not
+> merely demoted — wherever this doc says "audio demoted / secondary cue / `train` diagnostic,"
+> read "audio removed." The local replacement is the visual detector.
+
 **North star:** a fully local, zero-cost, zero-upload detector that finds made baskets on
 fixed-camera gym footage about as accurately as Gemini does — so the recurring pipeline never
 leaves the user's machine, and Gemini is needed only to bootstrap it.

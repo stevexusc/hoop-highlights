@@ -24,7 +24,6 @@ src/hoopclips/
     ├── __init__.py      # registry: get_detector(name), DetectorError types
     ├── manual.py        # CSV/JSON timestamp file → events (no ML deps)
     ├── stub.py          # deterministic events for tests
-    ├── audio.py         # loudness-peak detector: audio-only decode, segmented + cached scan
     └── gemini.py        # Gemini video-understanding detector, gated on GEMINI_API_KEY
 ```
 
@@ -34,8 +33,6 @@ src/hoopclips/
 <workdir>/
 ├── candidates.json      # detect output: list of CandidateEvent
 ├── clips.json           # cut output: per-clip {index, t, start, pre, post} — event offset within each clip
-├── cache/
-│   └── audio_scan.json  # per-segment loudness timelines, keyed by video size+mtime (resume)
 ├── players.json         # players output: roster of moving colors + the picked player
 ├── players/             # thumbnail evidence: p01_blue_1.png … up to 3 per color
 ├── ranking.json         # rank output: per-event likely/unsure/unlikely + score
@@ -73,27 +70,6 @@ class Detector(Protocol):
   the integration point for the research's "scorekeeper sync" model (Glory League): any stat
   app that exports timestamps feeds this detector.
 - **stub** — fixed events; keeps the test suite independent of ML and network.
-- **audio** — fully automatic, ffmpeg-only (research: audio spikes are the cheapest
-  detection signal). Extracts an RMS-loudness timeline (0.1 s windows, `astats`), flags
-  groups of windows ≥ median + 12 dB, takes each group's loudest window as the event, and
-  merges peaks closer than 8 s (the research's cooldown pattern). Over-generates on
-  real footage by design — high recall, precision comes from the human confirm step.
-  **Large-video access (round 3):** decodes the audio stream only (`-vn -map 0:a:0` —
-  measured 11.55 s → 1.7 s wall on a 524 MB 1080p file), scans in `--segment-seconds`
-  windows via ffmpeg input seeking, and caches each finished segment's timeline in
-  `<workdir>/cache/audio_scan.json` keyed by video size+mtime, so interrupted/repeated
-  runs resume. Peak analysis runs once over the merged timeline, so the median threshold
-  stays global and segment boundaries add no artifacts. `--start/--end` (seconds or
-  timecodes) confine the scan to any window; the manual detector filters its timestamps
-  to the same window. Known sensitivity: events whose gap is *near* the 8 s cooldown can
-  merge or split when window alignment shifts (seek phase) — observed as 20→19 events on
-  the demo file, a borderline pair 9.3 s apart; harmless because confirm filters anyway.
-  **Venue limitation (2026-06-13): audio's whole premise is crowd noise.** In a quiet
-  rec/youth gym there is no reliable loudness signal tied to makes, so recall collapses —
-  and recall failure is unrecoverable here (confirm can reject a bad clip but cannot restore
-  an undetected make). Audio is therefore demoted to an optional secondary re-ranker; the
-  primary local detector is now visual (see "Visual detectors" below and PLAN.md long-term
-  vision).
 - **gemini** — implements the research's "Gemini-only" pipeline shape: upload via File API,
   ask for made-basket timestamps as JSON, parse. Gated on `GEMINI_API_KEY`; raises
   `DetectorUnavailableError` with guidance otherwise. **Privacy (research finding): the free
@@ -208,7 +184,6 @@ codes — keeps the library usable programmatically.
 | Re-encode cuts | Frame accuracy; concat-copy compatibility (research-verified pattern) |
 | Detector = data-in/events-out | Lets manual (today) and CV/Gemini/OCR (later) share the pipeline |
 | Gemini single-request (no chunking) | Demo simplicity; chunking documented as the production fix for timestamp drift |
-| Audio-only decode + segment cache | 524 MB file: 11.55 s → 1.7 s cold, 0.06 s cached; resume survives interruption |
 | Color roster, not identity | Attribution is unsolved; moving-color clusters + thumbnails are what frame differencing can honestly deliver |
 | Rank = presence hint | Orders the review queue; never auto-confirms — precision stays human |
 | Benchmark appends, never overwrites | `benchmarks/RESULTS.md` + per-run JSON with git SHA make every change comparable |
@@ -217,5 +192,5 @@ codes — keeps the library usable programmatically.
 | **Visual-main (2026-06-13)** | Target footage is quiet gyms; audio's crowd-noise premise gives no recall there, and recall failure is unrecoverable. The signal is visual (rim/net or scoreboard) |
 | **Gemini = bootstrap, not engine (2026-06-13)** | Upload + tokens + privacy cost every game; instead run it on a few games to draft labels, then retire once a local visual detector matches it |
 | **Benchmark vs human ground truth, not vs Gemini (2026-06-13)** | Gemini's own recall is unverified; local-vs-Gemini agreement only proves local copied Gemini's errors. Both scored against human labels on held-out games |
-| **Audio demoted to secondary re-ranker (2026-06-13)** | Kept as an optional ±-few-seconds coincidence cue; no longer a path to automation for quiet-gym footage |
+| **Audio detector removed (2026-06-13)** | Quiet-gym footage has no crowd-noise signal — audio gave no recall, and recall failure is unrecoverable. Deleted entirely (IDEA-016), not even a re-ranker; visual is the replacement |
 | **Dataset capture on confirm (2026-06-13)** | The confirm step's keep/reject already produces labels; persist them (manifest + crops) for the visual classifier. Automatic with a `--no-dataset` opt-out, gitignored, best-effort, idempotent upsert |
