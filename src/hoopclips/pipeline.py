@@ -252,6 +252,50 @@ def rank(video: Path, workdir: Path) -> dict:
     return payload
 
 
+def associate(video: Path, workdir: Path) -> dict:
+    """Score every roster color per candidate event and persist clip→player(s).
+
+    Writes ``clip_players.json``: for each clip the per-color motion shares, the
+    presence-hint players (colors ≥ threshold), and any EXACT attributed player carried
+    from the input event. This is the single source of truth that ``assemble --player``
+    filters on. Runs after `players` (needs the roster) and `detect` (needs candidates);
+    does not require `pick` — it scores ALL colors, not just the selected one.
+    """
+    video, workdir = Path(video), Path(workdir)
+    if not video.exists():
+        raise PipelineError(f"video not found: {video}")
+    try:
+        roster = players.load_roster(workdir)
+    except players.PlayersError as exc:
+        raise PipelineError(str(exc)) from exc
+    candidates = workdir / "candidates.json"
+    if not candidates.exists():
+        raise PipelineError(f"no candidates.json in {workdir} — run detect first")
+    events = load_events(candidates)
+    try:
+        clips = players.associate_events(video, events, roster["players"])
+    except players.PlayersError as exc:
+        raise PipelineError(str(exc)) from exc
+    payload = {
+        "version": 1,
+        "video": roster.get("video"),
+        "roster": [{"id": p["id"], "color": p["color"]} for p in roster["players"]],
+        "clips": clips,
+    }
+    players.save_clip_players(payload, workdir)
+    n_attributed = sum(1 for c in clips if c.get("attributed_player"))
+    print(f"associated {len(clips)} clip(s) with player presence → "
+          f"{players.clip_players_path(workdir)}")
+    for clip in clips:
+        present = ", ".join(clip["players"]) or "none"
+        attr = f"  [attributed: {clip['attributed_player']}]" if clip.get("attributed_player") else ""
+        print(f"  {clip['index']:>2}. t={clip['t']:.1f}s  present: {present}{attr}")
+    if n_attributed:
+        print(f"{n_attributed} clip(s) carry an exact attributed player (reliable path)")
+    print(f"next: hoopclips assemble --workdir {workdir} --out reel.mp4 --player <id|color|name>")
+    return payload
+
+
 _VERDICT_COLORS = {"likely": "#2e7d32", "unsure": "#b26a00", "unlikely": "#757575"}
 
 
@@ -343,7 +387,7 @@ code {{ background: #eee; padding: 0.2rem 0.5rem; border-radius: 4px; }}
 """
 
 
-def assemble(workdir: Path, out: Path) -> Path:
+def assemble(workdir: Path, out: Path, *, player: str | None = None) -> Path:
     workdir, out = Path(workdir), Path(out)
     confirmed = sorted((workdir / "confirmed").glob("clip_*.mp4"))
     if not confirmed:
@@ -351,9 +395,24 @@ def assemble(workdir: Path, out: Path) -> Path:
             f"no confirmed clips in {workdir / 'confirmed'} — move keepers there "
             f"or use: hoopclips confirm --keep 1,3,..."
         )
+    label = None
+    if player is not None:
+        try:
+            roster = players.load_roster(workdir)
+            clip_players = players.load_clip_players(workdir)
+            label, indices = players.resolve_player(roster, clip_players, player)
+        except players.PlayersError as exc:
+            raise PipelineError(str(exc)) from exc
+        confirmed = [c for c in confirmed if int(c.name.split("_")[1]) in indices]
+        if not confirmed:
+            raise PipelineError(
+                f"no confirmed clips associated with player {player!r} ({label}) — "
+                f"confirm some of their clips first, or assemble without --player"
+            )
     try:
         ffmpeg.concat_clips(confirmed, out)
     except ffmpeg.FFmpegError as exc:
         raise PipelineError(str(exc)) from exc
-    print(f"assembled {len(confirmed)} clip(s) → {out}")
+    who = f" for {label}" if label else ""
+    print(f"assembled {len(confirmed)} clip(s){who} → {out}")
     return out

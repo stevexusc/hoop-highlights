@@ -194,6 +194,33 @@ def test_no_video_meta_fallback(tmp_path, monkeypatch) -> None:
         assert row["video"] is None
 
 
+def test_capture_records_player_attribution(tmp_path, monkeypatch) -> None:
+    """An event carrying an exact player label surfaces as the row's `player` field;
+    events without one record None."""
+    _stub_save_frame(monkeypatch)
+    from hoopclips import dataset
+
+    wd = _build_workdir(tmp_path)
+    dataset_root = tmp_path / "ds"
+
+    # Rewrite candidates: event 1 attributed to jersey-23, event 2 unattributed
+    save_events(
+        [
+            CandidateEvent(t=2.0, source="manual", note="layup", player="jersey-23"),
+            CandidateEvent(t=5.0, source="manual", note=""),
+        ],
+        wd / "candidates.json",
+        video={"name": "g.mp4", "size": 111, "mtime_ns": 222},
+    )
+
+    dataset.capture(wd, dataset_root=dataset_root)
+
+    rows = [json.loads(line) for line in (dataset_root / "manifest.jsonl").read_text().splitlines()]
+    by_index = {r["event_index"]: r for r in rows}
+    assert by_index[1]["player"] == "jersey-23"
+    assert by_index[2]["player"] is None
+
+
 def test_capture_skips_stale_clip(tmp_path, monkeypatch) -> None:
     """A confirmed clip with no matching event/clip-meta is skipped gracefully."""
     _stub_save_frame(monkeypatch)

@@ -15,7 +15,7 @@ minutes of effort).
 ```
 src/hoopclips/
 ├── __init__.py          # version
-├── cli.py               # argparse CLI: detect | cut | confirm | assemble | status | players | pick | rank | review | run
+├── cli.py               # argparse CLI: detect | cut | confirm | assemble | status | players | pick | rank | associate | review | run
 ├── events.py            # CandidateEvent dataclass + candidates.json (de)serialization
 ├── pipeline.py          # stage orchestration + workdir layout
 ├── ffmpeg.py            # ffmpeg/ffprobe discovery, probe, frame extract/crop, re-encode cut, concat
@@ -36,6 +36,7 @@ src/hoopclips/
 ├── players.json         # players output: roster of moving colors + the picked player
 ├── players/             # thumbnail evidence: p01_blue_1.png … up to 3 per color
 ├── ranking.json         # rank output: per-event likely/unsure/unlikely + score
+├── clip_players.json    # associate output: per-clip color→share map + presence players + any exact attributed player
 ├── review.html          # review output: every clip + verdict badge on one local page
 ├── review/              # cut output: clip_001_t12.0.mp4 ... (all candidates)
 └── confirmed/           # human-selected keepers (moved here by `confirm` or by hand)
@@ -139,6 +140,35 @@ Honest limits (also in README): a color roster merges same-colored players (a th
 bounding box spans *all* movers of that color); rank measures presence, not scoring.
 Gemini-based roster/verify stays an extension point.
 
+### Clip → player(s) association & per-player reels (`associate`, `assemble --player`)
+
+`rank` answers "is *my picked* player here?" for one color; `associate` answers "*which*
+players is each clip for?" across the whole roster, and persists it so a reel can be built
+per player. `players.associate_events` reuses the same −1/0/+1 s frame-pair sampling as
+`rank` but scores **every** roster color in one pass (`_event_color_shares`, shared with
+`rank_events`), so multi-color association costs no extra ffmpeg work. Output is
+`clip_players.json`: per clip, the `color_shares` map, the presence-hint `players` (every
+roster id whose color cleared `PRESENCE_SHARE` = 0.20), and any `attributed_player`.
+
+Two association sources, with deliberately different confidence:
+
+- **Presence hint (CV)** — the `players` list. A clip belongs to a color above the
+  threshold. Same-colored players still merge (the roster limit above); it is a hint, never
+  ground-truth "who scored".
+- **Exact attribution** — `attributed_player`, carried from the input. `CandidateEvent`
+  gained an optional `player` field; the manual detector reads it from a 3rd CSV column or a
+  JSON `"player"` field. When present this is reliable per-player data (the research's
+  scorekeeper-sync model), not a guess, and is recorded alongside the hint.
+
+`assemble` gained an optional `--player <key>`. `players.resolve_player` maps the key, in
+order, to a roster id (`p01`), a roster color (`red`, may merge same-colored ids), the
+picked display name, or an exact `attributed_player` label, and returns the set of clip
+indices associated with that player from **either** source. `assemble` then filters
+`confirmed/` to those indices before concatenating; with no `--player` the behaviour is
+unchanged (all confirmed). An unknown key fails with exit 2 and lists the available roster
+ids/colors plus any attributed labels. `associate` needs the roster (`players`) and the
+candidates (`detect`) but **not** `pick` — it scores all colors, not just the selected one.
+
 ## Review page (`review` stage, round 4)
 
 `hoopclips review` renders `<workdir>/review.html` — stdlib `html` only, relative paths,
@@ -205,3 +235,4 @@ codes — keeps the library usable programmatically.
 | **Benchmark vs human ground truth, not vs Gemini (2026-06-13)** | Gemini's own recall is unverified; local-vs-Gemini agreement only proves local copied Gemini's errors. Both scored against human labels on held-out games |
 | **Audio detector removed (2026-06-13)** | Quiet-gym footage has no crowd-noise signal — audio gave no recall, and recall failure is unrecoverable. Deleted entirely (IDEA-016), not even a re-ranker; visual is the replacement |
 | **Dataset capture on confirm (2026-06-13)** | The confirm step's keep/reject already produces labels; persist them (manifest + crops) for the visual classifier. Automatic with a `--no-dataset` opt-out, gitignored, best-effort, idempotent upsert |
+| **Clip→player association = hint + exact, never overstated (2026-06-14)** | Per-player reels need a clip→player record. Two sources kept distinct: CV presence (every roster color's motion share ≥ threshold — a hint, same-colored players merge) and an exact label carried on the event (`CandidateEvent.player`, the scorekeeper-sync path — reliable). `associate` writes `clip_players.json`; `assemble --player` filters confirmed clips on it. Default (no `--player`) is unchanged |

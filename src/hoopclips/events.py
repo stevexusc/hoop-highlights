@@ -8,13 +8,19 @@ from pathlib import Path
 
 @dataclass(frozen=True)
 class CandidateEvent:
-    """A moment a detector believes is a made basket. `t` is seconds from video start."""
+    """A moment a detector believes is a made basket. `t` is seconds from video start.
+
+    `player` is an *exact* attribution carried by the input (a scorekeeper/jersey label) —
+    NOT a CV guess. It is empty unless the source supplied it (e.g. the manual detector's
+    player column). When set it overrides the motion-share presence hint for this clip.
+    """
 
     t: float
     label: str = "made_basket"
     confidence: float = 1.0
     source: str = "manual"
     note: str = ""
+    player: str = ""
 
 
 def video_signature(video: Path) -> dict:

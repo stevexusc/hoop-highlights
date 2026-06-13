@@ -22,7 +22,8 @@ def _add_detect_arguments(parser: argparse.ArgumentParser) -> None:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="hoopclips",
-        description="Basketball player highlight generator: detect → cut → confirm → assemble.",
+        description="Basketball player highlight generator: detect → cut → confirm → assemble "
+                    "(per-player: players → associate → assemble --player).",
     )
     parser.add_argument("--version", action="version", version=f"hoopclips {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -50,6 +51,11 @@ def _build_parser() -> argparse.ArgumentParser:
     assemble = sub.add_parser("assemble", help="concat confirmed clips into the final reel")
     assemble.add_argument("--workdir", required=True, type=Path)
     assemble.add_argument("--out", required=True, type=Path)
+    assemble.add_argument(
+        "--player", default=None,
+        help="only this player's associated clips (roster id, color, name, or attributed "
+             "label); needs clip_players.json from `associate`. Default: all confirmed.",
+    )
 
     status = sub.add_parser("status", help="show pipeline progress and the next step")
     status.add_argument("--workdir", required=True, type=Path)
@@ -68,6 +74,13 @@ def _build_parser() -> argparse.ArgumentParser:
     rank = sub.add_parser("rank", help="rank candidate events by the picked player's presence")
     rank.add_argument("--video", required=True, type=Path)
     rank.add_argument("--workdir", required=True, type=Path)
+
+    associate = sub.add_parser(
+        "associate",
+        help="score every roster color per event → clip→player(s) presence in clip_players.json",
+    )
+    associate.add_argument("--video", required=True, type=Path)
+    associate.add_argument("--workdir", required=True, type=Path)
 
     review = sub.add_parser("review", help="render <workdir>/review.html — all clips on one page")
     review.add_argument("--workdir", required=True, type=Path)
@@ -112,7 +125,7 @@ def main(argv: list[str] | None = None) -> int:
                 venue=args.venue,
             )
         elif args.command == "assemble":
-            pipeline.assemble(args.workdir, args.out)
+            pipeline.assemble(args.workdir, args.out, player=args.player)
         elif args.command == "status":
             pipeline.status(args.workdir)
         elif args.command == "players":
@@ -121,6 +134,8 @@ def main(argv: list[str] | None = None) -> int:
             pipeline.pick(args.workdir, args.player, name=args.name)
         elif args.command == "rank":
             pipeline.rank(args.video, args.workdir)
+        elif args.command == "associate":
+            pipeline.associate(args.video, args.workdir)
         elif args.command == "review":
             pipeline.review(args.workdir)
         elif args.command == "verify":

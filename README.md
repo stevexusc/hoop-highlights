@@ -9,9 +9,11 @@ ones show the target player**. hoopclips implements exactly that loop:
 
 ```
 game.mp4 ──detect──▶ candidates.json ──cut──▶ review/*.mp4 ──(human confirms)──▶ confirmed/ ──assemble──▶ reel.mp4
-            │                                      ▲
-            └─players──▶ roster ──pick──▶ rank ────┤   (optional: order the review by YOUR player's presence)
-                                       review.html ┘   (optional: every clip + verdict on one page)
+            │                                      ▲                                              ▲
+            └─players──▶ roster ──pick──▶ rank ────┤   (optional: order the review by YOUR player) │
+            │                          review.html ┘   (optional: every clip + verdict on one page)│
+            └─players──▶ associate ──▶ clip_players.json ───────────────────────────────────────── ┘
+                         (each clip → which player(s); then assemble --player <id|color|name>)
 ```
 
 Confirming a game also writes the human's keep/reject decisions — a labeled `manifest.jsonl`
@@ -61,6 +63,15 @@ hoopclips confirm --workdir out/ --keep 1,3-5,7      # indices, ranges, or 'all'
 # 4. Assemble the reel (chronological order)
 hoopclips assemble --workdir out/ --out reel.mp4
 
+# (optional) 4.5 Per-player reel: associate each clip with the player(s) it shows, then
+# assemble just one player's confirmed clips. associate scores EVERY roster color per clip
+# (presence hint) and records any exact player carried from the timestamps (see below).
+hoopclips associate --video game.mp4 --workdir out/    # → out/clip_players.json
+hoopclips assemble --workdir out/ --out sam.mp4 --player blue     # by roster color
+hoopclips assemble --workdir out/ --out sam.mp4 --player p01      # by roster id
+hoopclips assemble --workdir out/ --out sam.mp4 --player jersey-23  # by exact attribution
+#   (no --player → the whole team's confirmed clips, exactly as before)
+
 # detect+cut in one step:
 hoopclips run --video game.mp4 --detector manual --timestamps makes.csv --workdir out/
 ```
@@ -75,7 +86,7 @@ confine detection to a slice of a long game.
 hoopclips detect --video game.mp4 --detector manual --timestamps makes.csv --workdir out/ --start 12:00 --end 24:00
 ```
 
-## Player pick (research-honest)
+## Player pick & per-player reels (research-honest)
 
 Automatic "who scored" attribution is unsolved (research SOTA ≈ 4.6 %), so the machine does
 what it *can* do on fixed-camera footage: `players` finds the distinct **moving clothing
@@ -84,13 +95,25 @@ colors** (frame differencing, pure stdlib) and saves cropped thumbnail evidence 
 of motion and suggests a `confirm --keep` line. A color roster merges same-colored players
 and rank is a presence hint, not attribution — the confirm step stays the precision filter.
 
-`makes.csv` example:
+`associate` extends this into a per-clip **clip → player(s)** record (`clip_players.json`)
+that `assemble --player` filters on. There are two honest sources, and the README is careful
+not to overstate either:
+
+- **Presence hint (CV).** `associate` scores *every* roster color's motion share per clip; a
+  clip "belongs to" a color above the presence threshold. This is a hint, **not** verified
+  attribution — same-colored players still merge into one roster color.
+- **Exact (scorekeeper / jersey label).** If your timestamps carry a player label (a 3rd CSV
+  column, or a `"player"` field in JSON), that attribution is exact, not a guess —
+  `assemble --player jersey-23` then pulls precisely the clips that label marked. This is the
+  reliable per-player path; use it whenever your scorebook records who scored.
+
+`makes.csv` example (the optional 3rd column is the exact player attribution):
 
 ```csv
-time,note
-04:12,layup left side
-11:38,three top of key
-15:02,fast break
+time,note,player
+04:12,layup left side,jersey-23
+11:38,three top of key,
+15:02,fast break,Sam
 ```
 
 ## Detectors
@@ -108,6 +131,10 @@ documented extension points — see `docs/ARCHITECTURE.md`.
 
 - It does **not** identify the player — you do, in the confirm step (that's minutes of work
   for a rec game, and it's the only approach that's actually reliable; see research in docs).
+- `associate`'s per-clip player presence is a **CV hint** (motion share per roster color), so
+  `assemble --player <color>` can include clips that merely *show* that color, and merges
+  same-colored players. The exact path is a labeled timestamp (`--player jersey-23`); prefer
+  it when your scorebook records who scored. Either way the confirm step still filters.
 - Gemini detector: timestamps can drift on long videos (single-request demo implementation;
   production fix is 20–30-min chunking — documented in ARCHITECTURE.md). Recall on amateur
   footage is unbenchmarked — spot-check against the scorebook.
