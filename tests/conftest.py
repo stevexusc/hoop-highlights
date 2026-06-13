@@ -120,6 +120,13 @@ def ball_video(tmp_path_factory) -> Path:
     return path
 
 
+@pytest.fixture(autouse=True)
+def _redirect_dataset_env(tmp_path, monkeypatch):
+    """Redirect $HOOPCLIPS_DATASET to a per-test temp dir so no test ever
+    writes into the repo's working tree (even via the default dataset/ path)."""
+    monkeypatch.setenv("HOOPCLIPS_DATASET", str(tmp_path / "_dataset"))
+
+
 @pytest.fixture
 def ctx(tmp_path) -> dict:
     """Mutable per-scenario state shared between steps."""

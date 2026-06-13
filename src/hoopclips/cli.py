@@ -43,6 +43,12 @@ def _build_parser() -> argparse.ArgumentParser:
     confirm.add_argument("--workdir", required=True, type=Path)
     confirm.add_argument("--keep", required=True,
                          help="clip indices, ranges, or 'all' — e.g. 1,3-5,7 or all")
+    confirm.add_argument("--no-dataset", action="store_true",
+                         help="skip automatic dataset capture after confirming")
+    confirm.add_argument("--dataset", type=Path, default=None,
+                         help="dataset root directory (default: $HOOPCLIPS_DATASET or dataset/)")
+    confirm.add_argument("--venue", default=None,
+                         help="optional venue label written into each manifest row")
 
     assemble = sub.add_parser("assemble", help="concat confirmed clips into the final reel")
     assemble.add_argument("--workdir", required=True, type=Path)
@@ -97,7 +103,12 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "cut":
             pipeline.cut(args.video, args.workdir, pre=args.pre, post=args.post)
         elif args.command == "confirm":
-            pipeline.confirm(args.workdir, args.keep)
+            pipeline.confirm(
+                args.workdir, args.keep,
+                capture_dataset=not args.no_dataset,
+                dataset_root=args.dataset,
+                venue=args.venue,
+            )
         elif args.command == "assemble":
             pipeline.assemble(args.workdir, args.out)
         elif args.command == "status":

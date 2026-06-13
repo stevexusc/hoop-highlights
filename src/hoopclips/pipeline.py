@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import json
 import shutil
+import sys
 from pathlib import Path
 
-from hoopclips import ffmpeg, players
+from hoopclips import dataset, ffmpeg, players
 from hoopclips.detectors import get_detector
 from hoopclips.events import CandidateEvent, load_events, save_events, video_signature
 
@@ -102,7 +103,14 @@ def _parse_keep(spec: str, available: list[int]) -> list[int]:
     return [i for i in indices if not (i in seen or seen.add(i))]
 
 
-def confirm(workdir: Path, keep_spec: str) -> list[Path]:
+def confirm(
+    workdir: Path,
+    keep_spec: str,
+    *,
+    capture_dataset: bool = True,
+    dataset_root: Path | None = None,
+    venue: str | None = None,
+) -> list[Path]:
     workdir = Path(workdir)
     review = workdir / "review"
     available = sorted(review.glob("clip_*.mp4")) if review.exists() else []
@@ -123,6 +131,13 @@ def confirm(workdir: Path, keep_spec: str) -> list[Path]:
         shutil.move(str(clip), target)
         moved.append(target)
     print(f"confirmed {len(moved)} clip(s) → {confirmed_dir}")
+    if capture_dataset:
+        try:
+            counts = dataset.capture(workdir, dataset_root=dataset_root, venue=venue)
+            root = dataset_root if dataset_root is not None else dataset.dataset_dir()
+            print(f"dataset: +{counts['make']} make / +{counts['non_make']} non_make → {root}")
+        except Exception as exc:
+            print(f"warning: dataset capture skipped: {exc}", file=sys.stderr)
     return moved
 
 
