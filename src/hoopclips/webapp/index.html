@@ -97,6 +97,47 @@
   #reelWrap video { width: 100%; max-width: 640px; border-radius: 10px; background: #000; }
   .empty { color: var(--muted); font-style: italic; }
   a.download { color: var(--accent); font-size: 0.9rem; }
+
+  /* ---- in-browser labeler panel ---- */
+  #labelerToggle {
+    display: inline-block; margin-top: 0.75rem; font-size: 0.85rem;
+    color: var(--accent); cursor: pointer; user-select: none;
+    background: none; border: none; padding: 0; font-weight: 500;
+    text-decoration: underline; text-underline-offset: 2px;
+  }
+  #labelerPanel {
+    margin-top: 1rem; border: 1px solid var(--line); border-radius: 12px;
+    background: var(--card); overflow: hidden;
+  }
+  #labelerPanel .labeler-header {
+    padding: 0.55rem 0.9rem; background: #f2f2f7; border-bottom: 1px solid var(--line);
+    display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap;
+  }
+  #labelerPanel .labeler-header span {
+    font-size: 0.85rem; font-weight: 600; color: var(--ink); flex: 1;
+  }
+  .speed-control { display: flex; align-items: center; gap: 0.4rem; font-size: 0.82rem; color: var(--muted); }
+  .speed-control button {
+    background: #e8e8ed; color: var(--ink); font-size: 0.78rem;
+    padding: 0.25rem 0.55rem; border-radius: 6px; font-weight: 600;
+  }
+  .speed-control button.active { background: var(--accent); color: #fff; }
+  #labelerBody {
+    display: flex; gap: 0; min-height: 200px;
+  }
+  #labelVideo {
+    flex: 1; min-width: 0; display: block; background: #000;
+    max-height: 420px; width: 100%;
+  }
+  #marksSidebar {
+    width: 180px; flex-shrink: 0; border-left: 1px solid var(--line);
+    padding: 0.6rem 0.7rem; font-size: 0.82rem; color: var(--muted);
+    overflow-y: auto; font-style: italic;
+  }
+  #labelerError {
+    padding: 0.7rem 0.9rem; font-size: 0.85rem; color: var(--deny);
+    background: #fff4f4; border-top: 1px solid #fdd;
+  }
 </style>
 </head>
 <body>
@@ -120,6 +161,26 @@
       (optionally <code>,note</code>). Or drop a CSV/JSON onto the box above.
     </label>
     <textarea id="timestamps" placeholder="00:08, layup&#10;00:21, three&#10;37&#10;00:52, free throw"></textarea>
+
+    <button id="labelerToggle" class="hidden">or label it in the browser ▾</button>
+
+    <div id="labelerPanel" class="hidden">
+      <div class="labeler-header">
+        <span>Label the game</span>
+        <div class="speed-control">
+          <span>Speed:</span>
+          <button id="speed1x" class="active" data-rate="1">1×</button>
+          <button id="speed15x" data-rate="1.5">1.5×</button>
+          <button id="speed2x" data-rate="2">2×</button>
+          <button id="speed3x" data-rate="3">3×</button>
+        </div>
+      </div>
+      <div id="labelerBody">
+        <video id="labelVideo" controls></video>
+        <div id="marksSidebar">Marks will appear here.</div>
+      </div>
+      <div id="labelerError" class="hidden"></div>
+    </div>
 
     <div class="row">
       <button id="processBtn" disabled>Detect + cut clips</button>
@@ -154,6 +215,9 @@
 const $ = (id) => document.getElementById(id);
 const state = { file: null, kept: new Set(), confirmedIndices: new Set() };
 
+// module-level object URL for the labeler video (revoked on reassign)
+let labelerObjectURL = null;
+
 // ---- file drop -----------------------------------------------------------
 const drop = $("drop"), fileInput = $("fileInput");
 const VIDEO_RE = /\.(mp4|mov|m4v|webm|mkv|avi)$/i;
@@ -177,6 +241,17 @@ function handleDroppedFile(f) {
     state.file = f;
     $("fileName").textContent = "video: " + f.name;
     refreshProcessBtn();
+    // reveal the labeler panel and assign object URL
+    if (labelerObjectURL) {
+      URL.revokeObjectURL(labelerObjectURL);
+      labelerObjectURL = null;
+    }
+    labelerObjectURL = URL.createObjectURL(f);
+    const vid = $("labelVideo");
+    vid.src = labelerObjectURL;
+    $("labelerError").classList.add("hidden");
+    $("labelerPanel").classList.remove("hidden");
+    $("labelerToggle").classList.remove("hidden");
   } else if (TS_RE.test(f.name)) {
     state.timestampsFile = f;
     const reader = new FileReader();
@@ -187,6 +262,36 @@ function handleDroppedFile(f) {
 }
 
 $("timestamps").addEventListener("input", () => { state.timestampsFile = null; refreshProcessBtn(); });
+
+// ---- labeler toggle ----------------------------------------------------------
+$("labelerToggle").addEventListener("click", () => {
+  const panel = $("labelerPanel");
+  const collapsed = panel.classList.toggle("hidden");
+  $("labelerToggle").textContent = collapsed
+    ? "or label it in the browser ▾"
+    : "or label it in the browser ▴";
+});
+
+// ---- speed control -----------------------------------------------------------
+const speedBtns = document.querySelectorAll(".speed-control button[data-rate]");
+speedBtns.forEach(btn => {
+  btn.addEventListener("click", () => {
+    const rate = parseFloat(btn.dataset.rate);
+    $("labelVideo").playbackRate = rate;
+    speedBtns.forEach(b => b.classList.toggle("active", b === btn));
+  });
+});
+
+// ---- labeler video error fallback --------------------------------------------
+$("labelVideo").addEventListener("error", () => {
+  $("labelerPanel").classList.add("hidden");
+  $("labelerToggle").classList.add("hidden");
+  const errEl = $("labelerError");
+  errEl.textContent = "This file can’t play in the browser — paste the times instead.";
+  // show error outside the (now-hidden) panel; insert it after the toggle button
+  $("labelerToggle").insertAdjacentElement("afterend", errEl);
+  errEl.classList.remove("hidden");
+});
 function refreshProcessBtn() {
   $("processBtn").disabled = !(state.file && $("timestamps").value.trim());
 }
