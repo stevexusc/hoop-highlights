@@ -236,3 +236,32 @@ Every stage of the pipeline has now run end-to-end on the real 524 MB game. The 
 *content* quality is unmeasured until a human labels the game — which is what round 5
 (training mode: label → train sweep → tuning.json → detect --tuning, planned in
 docs/PLAN.md) exists to fix.
+
+## 2026-06-13 — code review pass: gemini Files API bug, keep dedupe, dead code
+
+Reviewed the codebase (request: "improve it"). Three fixes; suite kept green and extended
+(31 → 38 scenarios/tests).
+
+1. **gemini detector Files API race (real bug).** `detect()` called `generate_content`
+   immediately after `files.upload()` — but a video upload stays PROCESSING until Google
+   finishes ingesting it (measured 60.7 s on the 500 MB demo game), so a real run would fail
+   before ever reaching the model. Now polls `files.get` until ACTIVE (300 s ceiling), raises
+   a clear error on FAILED/timeout, deletes the remote upload afterward (privacy hygiene for
+   youth footage), and reports token usage + an estimated cost (aligned with the
+   bootstrap-then-retire role — track the spend). Empirically validated by the earlier
+   run-once probe (same poll pattern: upload 108 s / process 61 s / infer 27 s; 37,558 in +
+   2,007 out ≈ $0.074 at gemini-3.5-flash rates; detected 6 makes).
+2. **confirm `--keep` dedupe.** `1,1` or overlapping ranges (`1-3,2`) passed duplicate indices
+   through and crashed the second `shutil.move` (exit 1, "unexpected error"). The parser now
+   dedupes while preserving order.
+3. **Dead code.** Removed unused `ffmpeg.extract_frame` (only `extract_frame_pair` is used).
+
+New tests: `tests/test_gemini_detector.py` (google.genai faked — verifies the
+PROCESSING→ACTIVE wait, parse, usage report, remote cleanup, the FAILED path, and no-key
+gating; zero network) and `tests/test_keep_parsing.py` (dedupe + ranges + bad-spec errors).
+
+Real output:
+
+```
+38 passed in 8.41s
+```

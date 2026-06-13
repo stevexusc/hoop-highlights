@@ -76,24 +76,6 @@ def probe_dimensions(video: Path) -> tuple[int, int]:
     return int(parts[0]), int(parts[1])
 
 
-def extract_frame(video: Path, t: float, width: int) -> tuple[int, int, bytes]:
-    """Decode the single frame at `t`, scaled to `width`, as raw RGB bytes (via PPM)."""
-    proc = subprocess.run(
-        [
-            ffmpeg_path(),
-            "-ss", f"{t:.3f}", "-i", str(video),
-            "-frames:v", "1", "-vf", f"scale={width}:-2",
-            "-f", "image2pipe", "-c:v", "ppm",
-            "-loglevel", "error", "-",
-        ],
-        capture_output=True,
-    )
-    if proc.returncode != 0 or not proc.stdout:
-        raise FFmpegError(f"could not extract a frame at t={t:.2f}s from {video}")
-    w, h, raw, _ = _parse_ppm(proc.stdout)
-    return w, h, raw
-
-
 def extract_frame_pair(video: Path, t: float, gap: float, width: int) -> list[tuple[int, int, bytes]]:
     """Decode the frames at `t` and `t+gap` in ONE ffmpeg invocation (two PPMs, one pipe).
 

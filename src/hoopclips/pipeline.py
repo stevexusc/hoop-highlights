@@ -91,7 +91,9 @@ def _parse_keep(spec: str, available: list[int]) -> list[int]:
                 raise PipelineError(
                     f"bad --keep value {token!r} — use indices, ranges or 'all' (e.g. 1,3-5)"
                 ) from None
-    return indices
+    # dedupe while preserving order — '1,1' or overlapping ranges must not move a clip twice
+    seen: set[int] = set()
+    return [i for i in indices if not (i in seen or seen.add(i))]
 
 
 def confirm(workdir: Path, keep_spec: str) -> list[Path]:
