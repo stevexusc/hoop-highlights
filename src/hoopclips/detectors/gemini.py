@@ -46,7 +46,7 @@ class GeminiDetector:
 
         client = genai.Client(api_key=api_key)
         uploaded = client.files.upload(file=str(video))
-        model = options.get("model", "gemini-2.5-flash")
+        model = options.get("model", "gemini-3.5-flash")
         response = client.models.generate_content(model=model, contents=[uploaded, _PROMPT])
         return self._parse(response.text or "")
 
