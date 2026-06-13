@@ -300,3 +300,15 @@ Real output:
 ```
 54 passed in 11.34s
 ```
+
+A third BDD scenario (idempotency) was added after the whole-feature review to match the
+spec's named scenarios → suite now `55 passed`.
+
+**Real-footage smoke test (`demo/game_long.mp4`, 0:00–2:00 window):** `detect --detector audio`
+→ 9 candidates with the source-video identity stamped into candidates.json; `cut` → 9 clips +
+clips.json; `confirm --keep 1,2,3 --dataset /tmp/…` printed `dataset: +3 make / +6 non_make`.
+Verified on disk: manifest.jsonl had 9 rows ({make:3, non_make:6}, game_id `game_long`, real
+detector notes), 27 crop PNGs (9×3, real 320×180 RGB), and a re-capture left the manifest at 9
+rows — the idempotent upsert holds on real data. (audio detector used only as a convenient
+candidate source for the smoke test; per the visual-main re-scope it is not the intended
+production detector for quiet-gym footage.)
