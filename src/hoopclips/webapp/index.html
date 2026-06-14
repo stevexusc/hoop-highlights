@@ -177,6 +177,26 @@
     padding: 0.7rem 0.9rem; font-size: 0.85rem; color: var(--deny);
     background: #fff4f4; border-top: 1px solid #fdd;
   }
+
+  /* ---- Play-all review overlay ---- */
+  #reviewMode {
+    position: fixed; inset: 0; z-index: 50;
+    background: rgba(10, 10, 12, 0.92);
+    display: flex; align-items: center; justify-content: center;
+  }
+  #reviewInner {
+    display: flex; flex-direction: column; align-items: center; gap: 0.9rem;
+    width: 100%; max-width: 900px; padding: 1.5rem;
+  }
+  #reviewHeader { color: #fff; font-size: 1.1rem; font-weight: 600; text-align: center; }
+  #reviewVideo {
+    width: 100%; max-height: 70vh; background: #000; border-radius: 10px;
+  }
+  #reviewState { font-size: 0.95rem; font-weight: 700; }
+  #reviewState.keep { color: #6cdb83; }
+  #reviewState.deny { color: #ff7a8a; }
+  #reviewState.unmarked { color: #c7c7cc; }
+  #reviewHint { color: #b6b6bd; font-size: 0.82rem; text-align: center; }
 </style>
 </head>
 <body>
@@ -257,11 +277,21 @@
     <p class="empty" id="clipsHint">Click <strong>Keep</strong> or <strong>Deny</strong> on each clip, then confirm.</p>
     <div id="clips" class="clips"></div>
     <div class="row">
+      <button id="playAllBtn" class="secondary" disabled>▶ Play all</button>
       <button id="confirmBtn" disabled>Confirm kept clips</button>
       <button id="assembleBtn" class="secondary" disabled>Assemble reel</button>
       <span id="actionStatus"></span>
     </div>
   </section>
+
+  <div id="reviewMode" class="hidden">
+    <div id="reviewInner">
+      <div id="reviewHeader"></div>
+      <video id="reviewVideo" controls autoplay></video>
+      <div id="reviewState"></div>
+      <div id="reviewHint">K keep · D deny · ␣ replay · ← prev · → next · Esc exit</div>
+    </div>
+  </div>
 
   <section id="reelSection" class="hidden">
     <h2>4 · Highlight reel</h2>
@@ -876,7 +906,13 @@ $("startOverBtn").addEventListener("click", () => {
 });
 
 // ---- render --------------------------------------------------------------
+// Last rendered snapshot + clip lists (used by Play-all review mode).
+let lastSnapshot = null;
+let lastClips = [];
+let lastConfirmed = [];
+
 function render(data) {
+  lastSnapshot = data || {};
   renderRoster(data.roster);
   renderClips(data.clips || [], data.confirmed || []);
   renderReel(data.reel);
@@ -901,8 +937,14 @@ function renderRoster(roster) {
 }
 
 function renderClips(clips, confirmed) {
+  lastClips = clips;
+  lastConfirmed = confirmed;
   const sec = $("clipsSection"), container = $("clips");
-  if (!clips.length && !confirmed.length) { sec.classList.add("hidden"); return; }
+  if (!clips.length && !confirmed.length) {
+    sec.classList.add("hidden");
+    $("playAllBtn").disabled = true;
+    return;
+  }
   sec.classList.remove("hidden");
   container.innerHTML = "";
 
@@ -911,6 +953,8 @@ function renderClips(clips, confirmed) {
 
   $("confirmBtn").disabled = state.kept.size === 0;
   $("assembleBtn").disabled = confirmed.length === 0;
+  // Play-all reviews the non-confirmed (review) clips only.
+  $("playAllBtn").disabled = clips.length === 0;
 }
 
 function clipCard(clip, isConfirmed) {
@@ -955,6 +999,94 @@ function renderReel(reel) {
   // cache-bust so a re-assembled reel reloads
   wrap.innerHTML = `<video src="${reel}?t=${Date.now()}" controls preload="metadata"></video>`;
 }
+
+// ---- Play-all review mode (K/D keep-deny) --------------------------------
+let reviewClips = [];
+let reviewIdx = 0;
+
+function reviewOpen() { return !$("reviewMode").classList.contains("hidden"); }
+
+/** Update the header, keep/deny state line, and load the current clip's video. */
+function renderReviewClip() {
+  const clip = reviewClips[reviewIdx];
+  if (!clip) return;
+  const vid = $("reviewVideo");
+  vid.src = clip.src;
+  vid.currentTime = 0;
+  vid.play().catch(() => {});  // autoplay may be blocked; ignore
+  $("reviewHeader").textContent =
+    `Clip ${reviewIdx + 1} / ${reviewClips.length} — kept: ${state.kept.size}`;
+  const stateEl = $("reviewState");
+  if (state.kept.has(clip.index)) {
+    stateEl.textContent = "✓ kept"; stateEl.className = "keep";
+  } else {
+    stateEl.textContent = "· not kept"; stateEl.className = "unmarked";
+  }
+}
+
+function openReview() {
+  // The REVIEW clips are the non-confirmed ones captured at last render.
+  reviewClips = lastClips.slice();
+  if (!reviewClips.length) return;
+  reviewIdx = 0;
+  $("reviewMode").classList.remove("hidden");
+  renderReviewClip();
+}
+
+/** Move to a new index; advancing past the last clip exits the overlay. */
+function reviewGo(idx) {
+  if (idx < 0) { reviewIdx = 0; renderReviewClip(); return; }
+  if (idx >= reviewClips.length) { exitReview(); return; }
+  reviewIdx = idx;
+  renderReviewClip();
+}
+
+function exitReview() {
+  const vid = $("reviewVideo");
+  vid.pause();
+  vid.removeAttribute("src");
+  vid.load();
+  $("reviewMode").classList.add("hidden");
+  // Re-render the grid so kept/denied marks show, and refresh Confirm state.
+  if (lastSnapshot) render(lastSnapshot);
+  else renderClips(lastClips, lastConfirmed);
+  $("confirmBtn").disabled = state.kept.size === 0;
+}
+
+$("playAllBtn").addEventListener("click", openReview);
+
+// Keydown active ONLY while #reviewMode is open and focus is not in a text field.
+document.addEventListener("keydown", (e) => {
+  if (!reviewOpen()) return;
+  const tag = e.target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || e.target.isContentEditable) return;
+
+  const clip = reviewClips[reviewIdx];
+  const key = e.key.toLowerCase();
+  if (key === "k") {
+    e.preventDefault();
+    if (clip) state.kept.add(clip.index);
+    reviewGo(reviewIdx + 1);
+  } else if (key === "d") {
+    e.preventDefault();
+    if (clip) state.kept.delete(clip.index);
+    reviewGo(reviewIdx + 1);
+  } else if (e.key === " " || e.key === "Spacebar") {
+    e.preventDefault();  // don't scroll the page
+    const vid = $("reviewVideo");
+    vid.currentTime = 0;
+    vid.play().catch(() => {});
+  } else if (e.key === "ArrowRight") {
+    e.preventDefault();
+    reviewGo(reviewIdx + 1);
+  } else if (e.key === "ArrowLeft") {
+    e.preventDefault();
+    reviewGo(reviewIdx - 1);
+  } else if (e.key === "Escape") {
+    e.preventDefault();
+    exitReview();
+  }
+});
 
 // ---- helpers -------------------------------------------------------------
 async function postForm(url, fd) {
