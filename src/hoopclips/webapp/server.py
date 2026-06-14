@@ -13,6 +13,8 @@ POST /api/upload       multipart: ``video`` file (+ optional ``timestamps`` text
                        ``timestamps_file``) → detect + cut + players, returns state
 POST /api/confirm      JSON ``{"keep": "1,3-5"}`` → pipeline.confirm, returns state
 POST /api/assemble     → pipeline.assemble → ``reel.mp4``, returns ``{"reel": ...}``
+POST /api/reset        JSON ``{"scope": "results"|"full"}`` → clear workdir; ``full`` also
+                       removes the uploaded video. Returns the (now-empty) state snapshot.
 GET  /media/<rel>      serve a file under the workdir (clips, thumbnails) with ranges
 GET  /reel             serve the assembled ``reel.mp4``
 
@@ -160,35 +162,34 @@ def _safe_name(filename: str) -> str:
 # Pipeline orchestration (the work the UI buttons trigger)
 # ---------------------------------------------------------------------------
 
-def _run_pipeline_upload(state: AppState, parts: dict[str, dict]) -> list[str]:
-    """detect → cut → players for a freshly uploaded video. Returns log lines.
+def _run_detect_pipeline(
+    state: AppState,
+    video_part: dict | None,
+    detector_name: str,
+    *,
+    log: list[str] | None = None,
+    **detect_options,
+) -> list[str]:
+    """Save the uploaded video, then detect → cut → players with *detector_name*.
 
-    The manual detector needs timestamps; the UI supplies them as pasted text or a
-    dropped CSV/JSON. ``players`` failures (e.g. no motion on a synthetic clip) are
-    non-fatal — the roster is an optional hint, not a gate on confirming clips.
+    Shared tail of every upload route: the manual (`/api/upload`) and rim
+    (`/api/autolabel`) flows differ only in which detector + options they pass in.
+    ``players`` failures (e.g. no motion on a synthetic clip) are non-fatal — the
+    roster is an optional hint, not a gate on confirming clips.
     """
-    video_part = parts.get("video")
     if not video_part or not video_part["filename"]:
         raise WebError(HTTPStatus.BAD_REQUEST, "no video file in the upload")
     suffix = Path(video_part["filename"]).suffix.lower()
     if suffix and suffix not in _VIDEO_SUFFIXES:
         raise WebError(HTTPStatus.BAD_REQUEST, f"unsupported video type {suffix!r}")
 
-    timestamps_path = _materialize_timestamps(state.workdir, parts)
-    if timestamps_path is None:
-        raise WebError(
-            HTTPStatus.BAD_REQUEST,
-            "no timestamps — paste made-basket times (one per line, seconds or mm:ss) "
-            "or drop a CSV/JSON",
-        )
-
     video_path = state.workdir / _safe_name(video_part["filename"])
     video_path.write_bytes(video_part["content"])
     state.video = video_path
 
-    log: list[str] = []
+    log = log if log is not None else []
     events = _capture(
-        log, pipeline.detect, video_path, "manual", state.workdir, timestamps=timestamps_path
+        log, pipeline.detect, video_path, detector_name, state.workdir, **detect_options
     )
     log.append(f"detected {len(events)} candidate event(s)")
     clips = _capture(log, pipeline.cut, video_path, state.workdir)
@@ -198,6 +199,24 @@ def _run_pipeline_upload(state: AppState, parts: dict[str, dict]) -> list[str]:
     except pipeline.PipelineError as exc:
         log.append(f"players: skipped ({exc})")
     return log
+
+
+def _run_pipeline_upload(state: AppState, parts: dict[str, dict]) -> list[str]:
+    """detect → cut → players for a freshly uploaded video. Returns log lines.
+
+    The manual detector needs timestamps; the UI supplies them as pasted text or a
+    dropped CSV/JSON.
+    """
+    timestamps_path = _materialize_timestamps(state.workdir, parts)
+    if timestamps_path is None:
+        raise WebError(
+            HTTPStatus.BAD_REQUEST,
+            "no timestamps — paste made-basket times (one per line, seconds or mm:ss) "
+            "or drop a CSV/JSON",
+        )
+    return _run_detect_pipeline(
+        state, parts.get("video"), "manual", timestamps=timestamps_path
+    )
 
 
 def _materialize_timestamps(workdir: Path, parts: dict[str, dict]) -> Path | None:
@@ -332,6 +351,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._handle_confirm()
             elif path == "/api/assemble":
                 self._handle_assemble()
+            elif path == "/api/reset":
+                self._handle_reset()
             else:
                 self._send_error_json(HTTPStatus.NOT_FOUND, f"no such path: {path}")
         except WebError as exc:
@@ -377,6 +398,29 @@ class Handler(BaseHTTPRequestHandler):
             _capture(log, pipeline.assemble, self.state.workdir, out)
             snapshot = self.state.snapshot()
         snapshot["log"] = log
+        self._send_json(snapshot)
+
+    def _handle_reset(self) -> None:
+        """Clear pipeline state. scope='results' keeps the uploaded video (re-label
+        without re-dragging); scope='full' also removes it (back to the drop-zone).
+        Never touches the central training dataset/ — that lives outside the workdir."""
+        data = self._read_json()
+        scope = str(data.get("scope", "results")).strip()
+        if scope not in ("results", "full"):
+            raise WebError(HTTPStatus.BAD_REQUEST, f"unknown reset scope: {scope!r}")
+        with self.state.lock:
+            _reset_workdir(self.state.workdir)
+            removed_video = False
+            if scope == "full" and self.state.video is not None:
+                with contextlib.suppress(FileNotFoundError):
+                    self.state.video.unlink()
+                self.state.video = None
+                removed_video = True
+            snapshot = self.state.snapshot()
+        snapshot["log"] = [
+            "cleared clips, labels and reel"
+            + (" — removed the loaded video" if removed_video else " — kept the loaded video")
+        ]
         self._send_json(snapshot)
 
     # -- media serving ------------------------------------------------------
