@@ -32,6 +32,9 @@ class ManualDetector:
         return events
 
     def _from_csv(self, path: Path) -> list[CandidateEvent]:
+        """Columns: time, note, [player]. A 3rd column is an *exact* player attribution
+        (jersey number, name, color) carried straight from the scorekeeper/scorebook —
+        wired to clip→player association without any CV guess."""
         events: list[CandidateEvent] = []
         with path.open(newline="") as handle:
             for row in csv.reader(handle):
@@ -42,7 +45,8 @@ class ManualDetector:
                 except ValueError:
                     continue  # header row or stray text
                 note = row[1].strip() if len(row) > 1 else ""
-                events.append(CandidateEvent(t=t, source=self.name, note=note))
+                player = row[2].strip() if len(row) > 2 else ""
+                events.append(CandidateEvent(t=t, source=self.name, note=note, player=player))
         return events
 
     def _from_json(self, path: Path) -> list[CandidateEvent]:
@@ -60,6 +64,7 @@ class ManualDetector:
                         confidence=float(item.get("confidence", 1.0)),
                         source=self.name,
                         note=item.get("note", ""),
+                        player=str(item.get("player", "")),
                     )
                 )
             else:

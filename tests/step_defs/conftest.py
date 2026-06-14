@@ -120,6 +120,27 @@ def given_player_picked(ctx, invoke, color):
     assert code == 0, f"precondition: pick must succeed; stderr: {err}"
 
 
+@given("the clips are associated with players")
+def given_associated(ctx, invoke):
+    code, out, err = invoke(
+        ["associate", "--video", ctx["video"], "--workdir", ctx["workdir"]]
+    )
+    assert code == 0, f"precondition: associate must succeed; stderr: {err}"
+
+
+@given("cut and confirmed clips for those candidates")
+def given_cut_and_confirmed(ctx, invoke):
+    code, _, err = invoke(
+        ["cut", "--video", ctx["video"], "--workdir", ctx["workdir"],
+         "--pre", "2.0", "--post", "1.0"]
+    )
+    assert code == 0, f"precondition: cut must succeed; stderr: {err}"
+    code, _, err = invoke(
+        ["confirm", "--workdir", ctx["workdir"], "--keep", "all", "--no-dataset"]
+    )
+    assert code == 0, f"precondition: confirm must succeed; stderr: {err}"
+
+
 @given(parsers.parse('a ranking marking event 1 "{v1}" and event 2 "{v2}"'))
 def given_ranking_file(ctx, v1, v2):
     import json
@@ -238,6 +259,28 @@ def when_assemble(ctx, invoke):
     _record(ctx, "assemble", invoke(argv))
 
 
+@when("I associate clips with players")
+def when_associate(ctx, invoke):
+    argv = ["associate", "--video", ctx["video"], "--workdir", ctx["workdir"]]
+    _record(ctx, "associate", invoke(argv))
+
+
+@when(parsers.parse('I assemble the reel for player "{key}"'))
+def when_assemble_player(ctx, invoke, key):
+    reel = ctx["tmp"] / f"reel_{key}.mp4"
+    ctx.setdefault("reels", {})[key] = reel
+    argv = ["assemble", "--workdir", ctx["workdir"], "--out", reel, "--player", key]
+    _record(ctx, "assemble", invoke(argv))
+
+
+@when("I assemble the reel for everyone")
+def when_assemble_everyone(ctx, invoke):
+    reel = ctx["tmp"] / "reel_everyone.mp4"
+    ctx.setdefault("reels", {})["everyone"] = reel
+    argv = ["assemble", "--workdir", ctx["workdir"], "--out", reel]
+    _record(ctx, "assemble", invoke(argv))
+
+
 # --- Then: outcomes ----------------------------------------------------------
 
 @then(parsers.parse("the {command:w} command succeeds"))
@@ -346,6 +389,58 @@ def then_roster_selection(ctx, color):
     by_id = {p["id"]: p for p in roster["players"]}
     assert by_id[selected]["color"] == color, (
         f"selected {selected} is {by_id[selected]['color']!r}, wanted {color!r}"
+    )
+
+
+def _clip_players(ctx) -> dict:
+    import json
+
+    path = ctx["workdir"] / "clip_players.json"
+    assert path.exists(), f"no clip_players.json in {ctx['workdir']}"
+    return json.loads(path.read_text())
+
+
+@then(parsers.parse('clip {idx:d} is associated with the "{color}" player'))
+def then_clip_associated(ctx, idx, color):
+    data = _clip_players(ctx)
+    by_index = {c["index"]: c for c in data["clips"]}
+    assert idx in by_index, f"no associated clip with index {idx}: {sorted(by_index)}"
+    color_ids = {p["id"] for p in data["roster"] if p["color"] == color}
+    present = set(by_index[idx].get("players") or [])
+    assert present & color_ids, (
+        f"clip {idx} present={present} not associated with {color!r} "
+        f"(ids {color_ids}); shares={by_index[idx]['color_shares']}"
+    )
+
+
+@then(parsers.parse('clip {idx:d} is not associated with the "{color}" player'))
+def then_clip_not_associated(ctx, idx, color):
+    data = _clip_players(ctx)
+    by_index = {c["index"]: c for c in data["clips"]}
+    assert idx in by_index, f"no associated clip with index {idx}: {sorted(by_index)}"
+    color_ids = {p["id"] for p in data["roster"] if p["color"] == color}
+    present = set(by_index[idx].get("players") or [])
+    assert not (present & color_ids), (
+        f"clip {idx} unexpectedly associated with {color!r}; "
+        f"shares={by_index[idx]['color_shares']}"
+    )
+
+
+@then(parsers.parse('the reel for "{key}" contains {n:d} clip'))
+def then_reel_clip_count(ctx, key, n):
+    from hoopclips.ffmpeg import probe_duration
+
+    reel = ctx["reels"][key]
+    assert reel.exists() and reel.stat().st_size > 0, f"reel {reel} missing"
+    confirmed = sorted((ctx["workdir"] / "confirmed").glob("clip_*.mp4"))
+    assert confirmed, "no confirmed clips to size against"
+    # clips were cut with pre=2/post=1 → ~3 s each; count by total reel duration
+    per_clip = probe_duration(confirmed[0])
+    reel_dur = probe_duration(reel)
+    found = round(reel_dur / per_clip)
+    assert found == n, (
+        f"reel for {key!r} is {reel_dur:.2f}s (~{found} clips of {per_clip:.2f}s), "
+        f"wanted {n}"
     )
 
 

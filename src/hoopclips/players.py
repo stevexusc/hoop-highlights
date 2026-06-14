@@ -23,6 +23,8 @@ MIN_SHARE = 0.05         # a roster color needs at least this share of all motio
 MIN_PIXELS = 30          # ...and at least this many moving pixels in total
 LIKELY_SHARE = 0.20      # rank verdict thresholds on the picked color's motion share
 UNLIKELY_SHARE = 0.05
+PRESENCE_SHARE = 0.20    # a clip "belongs to" a roster color at/above this motion share
+                         # (presence hint only — same-colored players still merge)
 THUMB_PAD = 8            # analysis-resolution pixels of padding around a thumbnail crop
 THUMBS_PER_PLAYER = 3    # thumbnail evidence from the N highest-motion sample times
 SMALL_OBJECT_FRACTION = 0.15  # bbox min-dim under this share of frame height in EVERY
@@ -224,6 +226,76 @@ def save_roster(roster: dict, workdir: Path) -> None:
     roster_path(workdir).write_text(json.dumps(roster, indent=2) + "\n")
 
 
+def clip_players_path(workdir: Path) -> Path:
+    return Path(workdir) / "clip_players.json"
+
+
+def load_clip_players(workdir: Path) -> dict:
+    path = clip_players_path(workdir)
+    if not path.exists():
+        raise PlayersError(
+            f"no clip_players.json in {workdir} — run: hoopclips associate "
+            f"--video <game.mp4> --workdir {workdir}"
+        )
+    return json.loads(path.read_text())
+
+
+def save_clip_players(payload: dict, workdir: Path) -> None:
+    clip_players_path(workdir).parent.mkdir(parents=True, exist_ok=True)
+    clip_players_path(workdir).write_text(json.dumps(payload, indent=2) + "\n")
+
+
+def resolve_player(roster: dict, clip_players: dict, key: str) -> tuple[str, set[int]]:
+    """Resolve a ``--player`` key to (label, set of associated clip indices).
+
+    `key` matches, in order: a roster id (``p01``), a roster color (``red``), the picked
+    display name, or an exact attributed-player label carried from the input. Returns the
+    clips associated with that player from either source (presence hint OR attribution).
+    Raises ``PlayersError`` listing the choices when nothing matches.
+    """
+    wanted = key.strip().lower()
+    players = roster.get("players", [])
+    by_id = {p["id"].lower(): p for p in players}
+    selected_name = (roster.get("selected_name") or "").strip().lower()
+
+    matched_ids: set[str] = set()
+    label = key
+    # roster id
+    if wanted in by_id:
+        matched_ids = {by_id[wanted]["id"]}
+        label = f"{by_id[wanted]['id']} ({by_id[wanted]['color']})"
+    else:
+        # roster color (may merge several same-colored ids)
+        color_ids = {p["id"] for p in players if p["color"].lower() == wanted}
+        if color_ids:
+            matched_ids = color_ids
+            label = wanted
+        elif selected_name and wanted == selected_name:
+            sel = roster.get("selected")
+            matched_ids = {sel} if sel else set()
+            label = roster.get("selected_name", key)
+
+    clips = clip_players.get("clips", [])
+    indices: set[int] = set()
+    for clip in clips:
+        clip_ids = set(clip.get("players") or [])
+        attributed = (clip.get("attributed_player") or "")
+        if matched_ids and clip_ids & matched_ids:
+            indices.add(clip["index"])
+        elif attributed and attributed.strip().lower() == wanted:
+            indices.add(clip["index"])
+
+    if not matched_ids and not indices:
+        available = ", ".join(f"{p['id']} ({p['color']})" for p in players)
+        attributed_labels = sorted({
+            c["attributed_player"] for c in clips if c.get("attributed_player")
+        })
+        if attributed_labels:
+            available += " | attributed: " + ", ".join(attributed_labels)
+        raise PlayersError(f"unknown player {key!r} — available: {available}")
+    return label, indices
+
+
 def pick(workdir: Path, key: str, name: str | None = None) -> dict:
     """Record which roster player the reel is for. `key` is a roster id or color."""
     roster = load_roster(workdir)
@@ -243,6 +315,41 @@ def pick(workdir: Path, key: str, name: str | None = None) -> dict:
     return roster
 
 
+def _event_color_shares(
+    video: Path, event_t: float, duration: float, colors: list[str]
+) -> dict[str, float]:
+    """Average motion share for each of `colors` over the −1/0/+1 s frames around `event_t`.
+
+    One pass over the frame pairs scores *every* requested color, so multi-color
+    association costs no more ffmpeg work than the single-color rank did.
+    """
+    per_color: dict[str, list[float]] = {c: [] for c in colors}
+    for offset in (-1.0, 0.0, 1.0):
+        t = event_t + offset
+        if t < 0.0 or t > duration - PAIR_GAP:
+            continue
+        try:
+            frame_a, frame_b, _ = _frame_pair(video, t, duration)
+        except ffmpeg.FFmpegError:
+            continue
+        counts, _, _ = _diff_colors(frame_a, frame_b)
+        total = sum(counts.values())
+        for color in colors:
+            per_color[color].append(counts.get(color, 0) / total if total else 0.0)
+    return {
+        color: (sum(shares) / len(shares) if shares else 0.0)
+        for color, shares in per_color.items()
+    }
+
+
+def _verdict(score: float) -> str:
+    if score >= LIKELY_SHARE:
+        return "likely"
+    if score <= UNLIKELY_SHARE:
+        return "unlikely"
+    return "unsure"
+
+
 def rank_events(video: Path, events: list[CandidateEvent], color: str) -> list[dict]:
     """Score each event by the picked color's share of motion in frames around it."""
     video = Path(video)
@@ -252,25 +359,47 @@ def rank_events(video: Path, events: list[CandidateEvent], color: str) -> list[d
         raise PlayersError(str(exc)) from exc
     ranked = []
     for index, event in enumerate(events, start=1):
-        shares = []
-        for offset in (-1.0, 0.0, 1.0):
-            t = event.t + offset
-            if t < 0.0 or t > duration - PAIR_GAP:
-                continue
-            try:
-                frame_a, frame_b, _ = _frame_pair(video, t, duration)
-            except ffmpeg.FFmpegError:
-                continue
-            counts, _, _ = _diff_colors(frame_a, frame_b)
-            total = sum(counts.values())
-            shares.append(counts.get(color, 0) / total if total else 0.0)
-        score = sum(shares) / len(shares) if shares else 0.0
-        if score >= LIKELY_SHARE:
-            verdict = "likely"
-        elif score <= UNLIKELY_SHARE:
-            verdict = "unlikely"
-        else:
-            verdict = "unsure"
+        score = _event_color_shares(video, event.t, duration, [color])[color]
         ranked.append({"index": index, "t": event.t,
-                       "score": round(score, 3), "verdict": verdict})
+                       "score": round(score, 3), "verdict": _verdict(score)})
     return ranked
+
+
+def associate_events(
+    video: Path, events: list[CandidateEvent], roster: list[dict]
+) -> list[dict]:
+    """Score EVERY roster color per event → per-clip color→share map + associated players.
+
+    This is association source (a), the PRESENCE HINT: a clip "belongs to" every roster
+    color whose motion share is ≥ ``PRESENCE_SHARE``. It is a hint, not verified
+    attribution — same-colored players merge into one roster color. Source (b), an EXACT
+    attribution carried on the event (``event.player``), is recorded separately as
+    ``attributed_player`` and is the reliable per-player path.
+    """
+    video = Path(video)
+    try:
+        duration = ffmpeg.probe_duration(video)
+    except ffmpeg.FFmpegError as exc:
+        raise PlayersError(str(exc)) from exc
+    colors = [p["color"] for p in roster]
+    color_to_ids: dict[str, list[str]] = {}
+    for p in roster:
+        color_to_ids.setdefault(p["color"], []).append(p["id"])
+
+    clips: list[dict] = []
+    for index, event in enumerate(events, start=1):
+        shares = _event_color_shares(video, event.t, duration, colors)
+        shares = {c: round(s, 3) for c, s in shares.items()}
+        # presence-hint players: every roster id whose color cleared the threshold
+        present_ids: list[str] = []
+        for color, share in shares.items():
+            if share >= PRESENCE_SHARE:
+                present_ids.extend(color_to_ids.get(color, []))
+        clips.append({
+            "index": index,
+            "t": event.t,
+            "color_shares": shares,
+            "players": present_ids,
+            "attributed_player": event.player or None,
+        })
+    return clips

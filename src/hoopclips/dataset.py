@@ -160,6 +160,7 @@ def capture(
             "detector": event.source,
             "detector_confidence": event.confidence,
             "detector_note": event.note,
+            "player": event.player or None,  # exact attribution if the input carried one
             "frames": frame_paths,
             "venue": resolved_venue,
             "captured_at": datetime.now(timezone.utc).isoformat(),
