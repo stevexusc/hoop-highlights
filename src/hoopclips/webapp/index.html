@@ -26,6 +26,13 @@
   h2 { font-size: 1.05rem; border-bottom: 1px solid var(--line); padding-bottom: 0.4rem; }
   .hidden { display: none !important; }
 
+  #headerRow {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 1rem; flex-wrap: wrap;
+  }
+  #toolbar { display: flex; gap: 0.5rem; }
+  #toolbar button { padding: 0.4rem 0.85rem; font-size: 0.82rem; }
+
   #drop {
     border: 2px dashed var(--line); border-radius: 12px; padding: 2.5rem 1.5rem;
     text-align: center; color: var(--muted); background: var(--card);
@@ -125,9 +132,23 @@
   #labelerBody {
     display: flex; gap: 0; min-height: 200px;
   }
+  #videoWrap { position: relative; display: inline-block; flex: 1; min-width: 0; }
   #labelVideo {
     flex: 1; min-width: 0; display: block; background: #000;
     max-height: 420px; width: 100%;
+  }
+  #rimBox {
+    position: absolute; border: 2px solid #ff7a00; background: rgba(255,122,0,0.12);
+    cursor: move; pointer-events: auto; box-sizing: border-box;
+  }
+  #rimBox.hidden { display: none; }
+  #rimHandle {
+    position: absolute; right: -7px; bottom: -7px; width: 14px; height: 14px;
+    background: #ff7a00; border-radius: 3px; cursor: nwse-resize;
+  }
+  #rimLabel {
+    position: absolute; top: -18px; left: 0; font-size: 0.7rem; color: #fff;
+    background: rgba(255,122,0,0.9); padding: 0 4px; border-radius: 3px;
   }
   #marksSidebar {
     width: 180px; flex-shrink: 0; border-left: 1px solid var(--line);
@@ -149,7 +170,13 @@
 </head>
 <body>
 <header>
-  <h1>hoopclips</h1>
+  <div id="headerRow">
+    <h1>hoopclips</h1>
+    <div id="toolbar">
+      <button id="clearBtn" class="secondary" title="Clear clips, labels and the reel — keep the loaded video so you can re-label it">Clear &amp; re-label</button>
+      <button id="startOverBtn" class="secondary" title="Clear everything including the loaded video — back to the start">Start over</button>
+    </div>
+  </div>
   <p>Drop a game video, paste the made-basket times, confirm the clips that show your player, assemble the reel.</p>
 </header>
 
@@ -183,7 +210,10 @@
         </div>
       </div>
       <div id="labelerBody">
-        <video id="labelVideo" controls></video>
+        <div id="videoWrap">
+          <video id="labelVideo" controls></video>
+          <div id="rimBox" class="hidden"><div id="rimLabel">hoop</div><div id="rimHandle"></div></div>
+        </div>
         <div id="marksSidebar">Marks will appear here.</div>
       </div>
       <div id="exportRow">
@@ -232,6 +262,95 @@ let labelerObjectURL = null;
 // ---- marks state (labeler) -----------------------------------------------
 // Each mark: { t: Number (seconds), note: "make" | "opponent" }
 let marks = [];
+
+// ---- rim box state (auto-label) -------------------------------------------
+// The hoop box in VIDEO pixels (or null when none). Displayed px = video px * scale.
+let rimBoxVid = null;
+
+/** Clamp a box to the frame: size first (min 8px, max frame), then position; rounded ints. */
+function clampBox(b, W, H) {
+  const w = Math.max(8, Math.min(b.w, W));
+  const h = Math.max(8, Math.min(b.h, H));
+  const x = Math.max(0, Math.min(b.x, W - w));
+  const y = Math.max(0, Math.min(b.y, H - h));
+  return { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) };
+}
+
+/** Displayed-px / video-px scale factor for #labelVideo. */
+function videoDisplayScale() {
+  const v = $("labelVideo");
+  return v.clientWidth / (v.videoWidth || v.clientWidth);
+}
+
+/** Position the #rimBox overlay from rimBoxVid (video px → displayed px), or hide it. */
+function renderRimBox() {
+  const box = $("rimBox");
+  if (!rimBoxVid) { box.classList.add("hidden"); return; }
+  const scale = videoDisplayScale();
+  box.style.left = (rimBoxVid.x * scale) + "px";
+  box.style.top = (rimBoxVid.y * scale) + "px";
+  box.style.width = (rimBoxVid.w * scale) + "px";
+  box.style.height = (rimBoxVid.h * scale) + "px";
+  box.classList.remove("hidden");
+}
+
+/** Set the box (clamped to the frame), re-render, refresh the Auto-label button. */
+function setRimBox(b) {
+  const v = $("labelVideo");
+  rimBoxVid = clampBox(b, v.videoWidth, v.videoHeight);
+  renderRimBox();
+  if (typeof refreshAutoLabelBtn === "function") refreshAutoLabelBtn();
+}
+
+/** A sensible default hoop box in the upper-center third (video px). */
+function defaultRimBox(W, H) {
+  return clampBox({ x: W * 0.4, y: H * 0.12, w: W * 0.2, h: H * 0.16 }, W, H);
+}
+
+// ---- rim box drag + resize (pointer events) -------------------------------
+(function wireRimBoxPointer() {
+  let mode = null;        // "move" | "resize" | null
+  let startX = 0, startY = 0;
+  let startBox = null;
+
+  function onPointerMove(e) {
+    if (!mode || !startBox) return;
+    const scale = videoDisplayScale();
+    const dx = (e.clientX - startX) / scale;
+    const dy = (e.clientY - startY) / scale;
+    if (mode === "move") {
+      setRimBox({ x: startBox.x + dx, y: startBox.y + dy, w: startBox.w, h: startBox.h });
+    } else {
+      setRimBox({ x: startBox.x, y: startBox.y, w: startBox.w + dx, h: startBox.h + dy });
+    }
+  }
+
+  function onPointerUp() {
+    mode = null; startBox = null;
+    window.removeEventListener("pointermove", onPointerMove);
+    window.removeEventListener("pointerup", onPointerUp);
+  }
+
+  function begin(e, m) {
+    if (!rimBoxVid) return;
+    e.preventDefault();
+    e.stopPropagation();
+    mode = m;
+    startX = e.clientX; startY = e.clientY;
+    startBox = { ...rimBoxVid };
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
+  }
+
+  $("rimBox").addEventListener("pointerdown", (e) => {
+    if (e.target === $("rimHandle")) return;  // handle handles its own pointerdown
+    begin(e, "move");
+  });
+  $("rimHandle").addEventListener("pointerdown", (e) => begin(e, "resize"));
+})();
+
+// keep the overlay aligned when the video is responsively resized
+window.addEventListener("resize", renderRimBox);
 
 // ---- pure helper functions -----------------------------------------------
 
@@ -398,6 +517,10 @@ function handleDroppedFile(f) {
     labelerObjectURL = URL.createObjectURL(f);
     const vid = $("labelVideo");
     vid.src = labelerObjectURL;
+    // TEMPORARY (replaced in Task 4): show a default rim box once the video loads.
+    vid.addEventListener("loadeddata", () => {
+      setRimBox(defaultRimBox(vid.videoWidth, vid.videoHeight));
+    }, { once: true });
     $("labelerError").classList.add("hidden");
     $("labelerPanel").classList.remove("hidden");
     $("labelerToggle").classList.remove("hidden");
@@ -498,6 +621,46 @@ $("assembleBtn").addEventListener("click", async () => {
   } catch (err) {
     setStatus("actionStatus", "error: " + err.message, "error");
   }
+});
+
+// ---- reset (Clear & re-label / Start over) -------------------------------
+async function doReset(scope) {
+  setStatus("status", "clearing…", "busy");
+  try {
+    const data = await postJSON("/api/reset", { scope });
+    // both scopes wipe everything downstream of the video
+    state.kept.clear();
+    state.confirmedIndices.clear();
+    marks = [];
+    renderMarks();
+    $("timestamps").value = "";
+    state.timestampsFile = null;
+    render(data);  // empty clips/roster/reel → those sections hide themselves
+    if (scope === "full") {
+      // full reset returns the page to its initial drop-zone state
+      state.file = null;
+      $("fileName").textContent = "";
+      $("fileInput").value = "";
+      const vid = $("labelVideo");
+      if (labelerObjectURL) { URL.revokeObjectURL(labelerObjectURL); labelerObjectURL = null; }
+      vid.removeAttribute("src"); vid.load();
+      $("labelerPanel").classList.add("hidden");
+      $("labelerToggle").classList.add("hidden");
+      $("exportCsvBtn").disabled = true;
+      $("copyClipboardBtn").disabled = true;
+    }
+    refreshProcessBtn();
+    setStatus("status", (data.log || []).join("\n"));
+  } catch (err) {
+    setStatus("status", "error: " + err.message, "error");
+  }
+}
+
+$("clearBtn").addEventListener("click", () => {
+  if (confirm("Clear all clips, labels and the reel? The loaded video stays so you can re-label it.")) doReset("results");
+});
+$("startOverBtn").addEventListener("click", () => {
+  if (confirm("Start over — clear everything, including the loaded video?")) doReset("full");
 });
 
 // ---- render --------------------------------------------------------------
