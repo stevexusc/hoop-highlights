@@ -10,7 +10,9 @@ Two layers:
 from __future__ import annotations
 
 import csv
+import io
 import json
+import os
 import threading
 import urllib.request
 import urllib.error
@@ -43,21 +45,83 @@ def _multipart(fields: list[tuple[str, str | None, bytes]]) -> tuple[bytes, str]
     return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
 
 
-def test_parse_multipart_text_and_file():
+def test_stream_multipart_text_and_file(tmp_path):
     body, content_type = _multipart([
         ("timestamps", None, b"00:08\n00:21\n"),
         ("video", "game.mp4", b"\x00\x01rawbytes"),
     ])
-    parts = server._parse_multipart(body, content_type)
+    parts = server._stream_multipart(
+        io.BytesIO(body), content_type, len(body), tmp_path
+    )
+    # text field stays in memory
     assert parts["timestamps"]["filename"] is None
     assert parts["timestamps"]["content"] == b"00:08\n00:21\n"
+    # video field is streamed to disk, not buffered in memory
     assert parts["video"]["filename"] == "game.mp4"
-    assert parts["video"]["content"] == b"\x00\x01rawbytes"
+    assert "content" not in parts["video"]
+    video_path = parts["video"]["path"]
+    assert video_path.exists()
+    assert video_path.read_bytes() == b"\x00\x01rawbytes"
+    assert video_path == tmp_path / "game.mp4"
 
 
-def test_parse_multipart_rejects_non_multipart():
+def test_stream_multipart_boundary_spans_chunks(tmp_path):
+    """The delimiter must be detected even when it is split across two chunk reads.
+
+    A tiny chunk_size forces the boundary bytes (and CRLF) to straddle reads, which is
+    the easiest correctness bug in a streaming parser. The on-disk video must be
+    byte-identical to the input regardless of chunk size.
+    """
+    video_bytes = bytes(range(256)) * 4  # 1024 bytes incl. would-be boundary chars
+    body, content_type = _multipart([
+        ("timestamps", None, b"00:08\n00:21\n"),
+        ("video", "game.mp4", video_bytes),
+    ])
+    parts = server._stream_multipart(
+        io.BytesIO(body), content_type, len(body), tmp_path, chunk_size=7
+    )
+    assert parts["timestamps"]["content"] == b"00:08\n00:21\n"
+    assert parts["video"]["path"].read_bytes() == video_bytes
+
+
+def test_stream_multipart_large_video_not_buffered(tmp_path):
+    video_bytes = os.urandom(5 * 1024 * 1024)
+    body, content_type = _multipart([
+        ("timestamps", None, b"00:05\n"),
+        ("video", "big.mp4", video_bytes),
+    ])
+    parts = server._stream_multipart(
+        io.BytesIO(body), content_type, len(body), tmp_path
+    )
+    assert "content" not in parts["video"]
+    assert parts["video"]["path"].read_bytes() == video_bytes
+    # the .part temp file must have been renamed away
+    assert not (tmp_path / "big.mp4.part").exists()
+
+
+def test_stream_multipart_rejects_non_multipart(tmp_path):
     with pytest.raises(server.WebError):
-        server._parse_multipart(b"not multipart", "text/plain")
+        server._stream_multipart(io.BytesIO(b"nope"), "text/plain", 4, tmp_path)
+
+
+def test_stream_multipart_rejects_missing_boundary(tmp_path):
+    with pytest.raises(server.WebError):
+        server._stream_multipart(
+            io.BytesIO(b"nope"), "multipart/form-data", 4, tmp_path
+        )
+
+
+def test_stream_multipart_text_field_cap(tmp_path):
+    body, content_type = _multipart([
+        ("timestamps", None, b"x" * 4096),
+        ("video", "game.mp4", b"rawbytes"),
+    ])
+    with pytest.raises(server.WebError) as excinfo:
+        server._stream_multipart(
+            io.BytesIO(body), content_type, len(body), tmp_path,
+            max_field_bytes=1024,
+        )
+    assert excinfo.value.status == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
 
 
 def test_safe_name_strips_path_and_specials():

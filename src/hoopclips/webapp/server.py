@@ -36,23 +36,22 @@ import shutil
 import threading
 import webbrowser
 from dataclasses import dataclass, field
-from email.parser import BytesParser
-from email.policy import HTTP
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
-from hoopclips import pipeline, players
+from hoopclips import doctor, pipeline, players
 from hoopclips.detectors import DetectorError
 from hoopclips.events import load_events
 
 HERE = Path(__file__).resolve().parent
 INDEX_HTML = HERE / "index.html"
 
-# Generous cap so a hand-paste or small drop can't OOM the box; real games are large but
-# this is a localhost single-user tool and the upload streams to disk in chunks anyway.
-MAX_UPLOAD_BYTES = 8 * 1024 * 1024 * 1024  # 8 GiB
+# An absurd-value guard, not a memory limit: uploads stream to disk in bounded chunks, so
+# RAM is no longer the constraint — the real ceiling is free disk (see the disk preflight
+# in the upload handlers). This only rejects a wildly oversized Content-Length up front.
+MAX_UPLOAD_BYTES = 64 * 1024 * 1024 * 1024  # 64 GiB
 _VIDEO_SUFFIXES = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi"}
 
 
@@ -128,30 +127,242 @@ def _clip_entry(path: Path, where: str, ranking: dict[int, dict]) -> dict:
 # Multipart parsing (minimal, stdlib-only)
 # ---------------------------------------------------------------------------
 
-def _parse_multipart(body: bytes, content_type: str) -> dict[str, dict]:
-    """Parse a ``multipart/form-data`` body into ``{field_name: part}``.
+def _multipart_boundary(content_type: str) -> bytes:
+    """Extract the boundary token from a ``multipart/form-data`` content-type header.
 
-    Each ``part`` is ``{"filename": str|None, "content": bytes}``. Uses the stdlib email
-    parser (the modern replacement for the removed ``cgi.FieldStorage``). Last part wins
-    on duplicate field names, which is fine for this form.
+    Raises ``WebError(400)`` if the type is not multipart or the boundary is absent.
     """
-    header = f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode()
-    msg = BytesParser(policy=HTTP).parsebytes(header + body)
-    if not msg.is_multipart():
+    if "multipart/form-data" not in content_type:
         raise WebError(HTTPStatus.BAD_REQUEST, "expected a multipart/form-data body")
+    match = re.search(r"boundary=([^;]+)", content_type)
+    if not match:
+        raise WebError(HTTPStatus.BAD_REQUEST, "multipart body has no boundary")
+    boundary = match.group(1).strip().strip('"')
+    if not boundary:
+        raise WebError(HTTPStatus.BAD_REQUEST, "multipart body has no boundary")
+    return boundary.encode("latin-1")
+
+
+def _stream_multipart(
+    rfile,
+    content_type: str,
+    content_length: int,
+    dest_dir: Path,
+    *,
+    file_field: str = "video",
+    chunk_size: int = 65536,
+    max_field_bytes: int = 16 * 1024 * 1024,
+) -> dict[str, dict]:
+    """Stream a ``multipart/form-data`` body, writing the file part straight to disk.
+
+    The whole point: never hold more than ~``chunk_size`` plus one in-memory text field
+    in RAM. The ``file_field`` part (the one with a filename) is streamed in bounded
+    chunks to a ``.part`` temp file in *dest_dir* and renamed into place on completion;
+    every other (text) field is accumulated in memory, capped at ``max_field_bytes``.
+
+    Returns ``{field_name: part}`` where a text part is
+    ``{"filename": str|None, "content": bytes}`` and the streamed file part is
+    ``{"filename": str, "path": Path}`` (no ``content`` key — it never enters RAM).
+
+    The reader consumes EXACTLY *content_length* bytes from *rfile* and never over-reads.
+    The part delimiter (``\\r\\n--boundary``) may straddle two chunk reads, so the scanner
+    retains a tail of pending output bytes until it can prove they are not the start of a
+    delimiter.
+    """
+    boundary = _multipart_boundary(content_type)
+    delimiter = b"--" + boundary
+    # The body separator before each part (and the closing one) is CRLF + delimiter.
+    # The opening delimiter, however, sits at the very start (after an optional preamble)
+    # with no leading CRLF, so we scan for the bare delimiter first then for crlf_delim.
+    crlf_delim = b"\r\n" + delimiter
+    # Bytes we must keep un-emitted while a delimiter could still be forming. We compare
+    # against crlf_delim (the longest sentinel), so retain that many bytes minus one,
+    # plus slack for the trailing "--" / "\r\n" that follows a delimiter.
+    tail_keep = len(crlf_delim) + 6
+
+    reader = _BoundedReader(rfile, content_length, chunk_size)
+    scanner = _MultipartScanner(reader, delimiter, crlf_delim)
+
     parts: dict[str, dict] = {}
-    for part in msg.iter_parts():
-        disposition = part.get("Content-Disposition", "")
-        name_match = re.search(r'name="([^"]*)"', disposition)
-        if not name_match:
-            continue
-        file_match = re.search(r'filename="([^"]*)"', disposition)
-        payload = part.get_payload(decode=True)
-        parts[name_match.group(1)] = {
-            "filename": file_match.group(1) if file_match else None,
-            "content": payload if payload is not None else b"",
-        }
+    scanner.skip_to_first_delimiter()
+    while True:
+        if scanner.at_end_of_body():
+            break
+        headers = scanner.read_part_headers()
+        name, filename = _part_disposition(headers)
+        if name is not None and filename is not None and name == file_field:
+            part = _stream_file_part(scanner, dest_dir, filename, tail_keep)
+        else:
+            part = _read_text_part(scanner, filename, max_field_bytes, tail_keep)
+        if name is not None:
+            parts[name] = part
     return parts
+
+
+def _part_disposition(headers: bytes) -> tuple[str | None, str | None]:
+    """Pull ``name`` and optional ``filename`` out of a part's header block."""
+    disposition = ""
+    for raw_line in headers.split(b"\r\n"):
+        line = raw_line.decode("latin-1", "replace")
+        if line.lower().startswith("content-disposition:"):
+            disposition = line
+            break
+    name_match = re.search(r'name="([^"]*)"', disposition)
+    file_match = re.search(r'filename="([^"]*)"', disposition)
+    return (
+        name_match.group(1) if name_match else None,
+        file_match.group(1) if file_match else None,
+    )
+
+
+def _stream_file_part(
+    scanner: "_MultipartScanner", dest_dir: Path, filename: str, tail_keep: int
+) -> dict:
+    """Stream one part's body to ``dest_dir/<safe>.part`` then rename to ``dest_dir/<safe>``."""
+    safe = _safe_name(filename)
+    final_path = dest_dir / safe
+    temp_path = dest_dir / (safe + ".part")
+    with temp_path.open("wb") as handle:
+        for piece in scanner.iter_part_body(tail_keep):
+            handle.write(piece)
+    temp_path.replace(final_path)
+    return {"filename": filename, "path": final_path}
+
+
+def _read_text_part(
+    scanner: "_MultipartScanner",
+    filename: str | None,
+    max_field_bytes: int,
+    tail_keep: int,
+) -> dict:
+    """Accumulate one part's body in memory, capped at *max_field_bytes*."""
+    chunks: list[bytes] = []
+    total = 0
+    for piece in scanner.iter_part_body(tail_keep):
+        total += len(piece)
+        if total > max_field_bytes:
+            raise WebError(
+                HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                "form field exceeds the in-memory size limit",
+            )
+        chunks.append(piece)
+    return {"filename": filename, "content": b"".join(chunks)}
+
+
+class _BoundedReader:
+    """Reads at most *content_length* bytes from *rfile* in *chunk_size* blocks."""
+
+    def __init__(self, rfile, content_length: int, chunk_size: int):
+        self._rfile = rfile
+        self._remaining = max(0, int(content_length))
+        self._chunk_size = max(1, int(chunk_size))
+
+    def read_chunk(self) -> bytes:
+        """Next chunk of body bytes, or ``b""`` when the declared length is exhausted."""
+        if self._remaining <= 0:
+            return b""
+        want = min(self._chunk_size, self._remaining)
+        data = self._rfile.read(want)
+        if not data:
+            self._remaining = 0
+            return b""
+        self._remaining -= len(data)
+        return data
+
+
+class _MultipartScanner:
+    """A small streaming scanner over a :class:`_BoundedReader`.
+
+    Holds a sliding ``buffer``; pulls more bytes on demand. ``delimiter`` is the bare
+    ``--boundary`` (used to locate the opening delimiter) and ``crlf_delim`` is
+    ``\\r\\n--boundary`` (the separator that precedes every subsequent part / the close).
+    """
+
+    def __init__(self, reader: _BoundedReader, delimiter: bytes, crlf_delim: bytes):
+        self._reader = reader
+        self._delimiter = delimiter
+        self._crlf_delim = crlf_delim
+        self._buffer = b""
+        self._eof = False
+
+    def _fill(self) -> bool:
+        """Pull one more chunk into the buffer. Returns False at end of input."""
+        if self._eof:
+            return False
+        chunk = self._reader.read_chunk()
+        if not chunk:
+            self._eof = True
+            return False
+        self._buffer += chunk
+        return True
+
+    def _need(self, target: bytes) -> int:
+        """Index of *target* in the buffer, growing the buffer until found or EOF."""
+        while True:
+            idx = self._buffer.find(target)
+            if idx != -1:
+                return idx
+            if not self._fill():
+                return -1
+
+    def skip_to_first_delimiter(self) -> None:
+        """Discard the preamble up to and including the first ``--boundary``."""
+        idx = self._need(self._delimiter)
+        if idx == -1:
+            raise WebError(HTTPStatus.BAD_REQUEST, "malformed multipart: no boundary found")
+        self._buffer = self._buffer[idx + len(self._delimiter):]
+
+    def at_end_of_body(self) -> bool:
+        """True if the bytes after the just-consumed delimiter mark the body end (``--``)."""
+        while len(self._buffer) < 2 and self._fill():
+            pass
+        return self._buffer[:2] == b"--"
+
+    def read_part_headers(self) -> bytes:
+        """Consume the CRLF after a delimiter and return the part's header block."""
+        # A delimiter is followed by CRLF, then headers, then a blank line (CRLF CRLF).
+        idx = self._need(b"\r\n\r\n")
+        if idx == -1:
+            raise WebError(HTTPStatus.BAD_REQUEST, "malformed multipart: unterminated headers")
+        block = self._buffer[:idx]
+        self._buffer = self._buffer[idx + 4:]
+        # Strip the leading CRLF that follows the delimiter line itself.
+        if block.startswith(b"\r\n"):
+            block = block[2:]
+        return block
+
+    def iter_part_body(self, tail_keep: int):
+        """Yield this part's body bytes up to (not including) the next ``\\r\\n--boundary``.
+
+        The delimiter can span chunk reads, so we never emit the trailing *tail_keep*
+        bytes of the buffer until we have either found the delimiter or proven those
+        bytes cannot be its prefix. On return, the scanner's buffer is positioned just
+        past the matched ``crlf_delim`` (ready for ``at_end_of_body``/``read_part_headers``).
+        """
+        while True:
+            idx = self._buffer.find(self._crlf_delim)
+            if idx != -1:
+                # Found the boundary: emit body before it, drop the delimiter itself.
+                if idx:
+                    yield self._buffer[:idx]
+                self._buffer = self._buffer[idx + len(self._crlf_delim):]
+                return
+            if self._eof and not self._fill():
+                # No more input and no delimiter: emit whatever remains (defensive;
+                # a well-formed body always ends with the closing delimiter).
+                if self._buffer:
+                    yield self._buffer
+                    self._buffer = b""
+                return
+            # Delimiter not yet present. Emit everything except a retained tail that
+            # could be the start of a forming "\r\n--boundary", then read more.
+            if len(self._buffer) > tail_keep:
+                emit = self._buffer[:-tail_keep]
+                self._buffer = self._buffer[-tail_keep:]
+                if emit:
+                    yield emit
+            # Pull more input; EOF (if reached) is handled at the top of the loop.
+            self._fill()
 
 
 def _safe_name(filename: str) -> str:
@@ -180,14 +391,14 @@ def _run_detect_pipeline(
     ``players`` failures (e.g. no motion on a synthetic clip) are non-fatal — the
     roster is an optional hint, not a gate on confirming clips.
     """
-    if not video_part or not video_part["filename"]:
+    if not video_part or not video_part.get("filename"):
         raise WebError(HTTPStatus.BAD_REQUEST, "no video file in the upload")
     suffix = Path(video_part["filename"]).suffix.lower()
     if suffix and suffix not in _VIDEO_SUFFIXES:
         raise WebError(HTTPStatus.BAD_REQUEST, f"unsupported video type {suffix!r}")
 
-    video_path = state.workdir / _safe_name(video_part["filename"])
-    video_path.write_bytes(video_part["content"])
+    # The video was already streamed to disk by _stream_multipart; use it in place.
+    video_path = video_part["path"]
     state.video = video_path
 
     log = log if log is not None else []
@@ -375,10 +586,19 @@ class Handler(BaseHTTPRequestHandler):
         content_type = self.headers.get("Content-Type", "")
         if "multipart/form-data" not in content_type:
             raise WebError(HTTPStatus.BAD_REQUEST, "upload must be multipart/form-data")
-        body = self._read_body()
-        parts = _parse_multipart(body, content_type)
+        content_length = int(self.headers.get("Content-Length", 0))
+        if content_length > MAX_UPLOAD_BYTES:
+            raise WebError(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "upload too large")
+        workdir = self.state.workdir
         with self.state.lock:
-            _reset_workdir(self.state.workdir)
+            # Clean the dir before streaming the new video into it, then refuse up front
+            # if there isn't room for the upload (clearer than a mid-write disk error).
+            _reset_workdir(workdir)
+            try:
+                doctor.check_free_space(workdir, content_length, "upload")
+            except doctor.DiskSpaceError as exc:
+                raise WebError(HTTPStatus.INSUFFICIENT_STORAGE, str(exc))
+            parts = _stream_multipart(self.rfile, content_type, content_length, workdir)
             log = _run_pipeline_upload(self.state, parts)
             snapshot = self.state.snapshot()
         snapshot["log"] = log
@@ -395,13 +615,21 @@ class Handler(BaseHTTPRequestHandler):
             raise WebError(
                 HTTPStatus.BAD_REQUEST, "auto-label upload must be multipart/form-data"
             )
-        parts = _parse_multipart(self._read_body(), content_type)
-        rim_part = parts.get("rim")
-        if not rim_part or not rim_part["content"].strip():
-            raise WebError(HTTPStatus.BAD_REQUEST, "no rim box — supply rim=x,y,w,h")
-        rim_spec = rim_part["content"].decode("utf-8", "replace").strip()
+        content_length = int(self.headers.get("Content-Length", 0))
+        if content_length > MAX_UPLOAD_BYTES:
+            raise WebError(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "upload too large")
+        workdir = self.state.workdir
         with self.state.lock:
-            _reset_workdir(self.state.workdir)
+            _reset_workdir(workdir)
+            try:
+                doctor.check_free_space(workdir, content_length, "upload")
+            except doctor.DiskSpaceError as exc:
+                raise WebError(HTTPStatus.INSUFFICIENT_STORAGE, str(exc))
+            parts = _stream_multipart(self.rfile, content_type, content_length, workdir)
+            rim_part = parts.get("rim")
+            if not rim_part or not rim_part["content"].strip():
+                raise WebError(HTTPStatus.BAD_REQUEST, "no rim box — supply rim=x,y,w,h")
+            rim_spec = rim_part["content"].decode("utf-8", "replace").strip()
             try:
                 log = _run_detect_pipeline(
                     self.state, parts.get("video"), "rim", rim=rim_spec, verify=False
