@@ -17,7 +17,7 @@ interrupted or repeated runs resume instead of rescanning.
 Rim events are tightly localized — the event time IS the ball-at-the-rim moment — but
 they LEAD the make: measured against the six IDEA-001 frame-verified makes the spike
 fires as the ball arrives at the rim (event−make offsets −0.9…+0.1 s), so the cut
-stage gives rim events 3 s pre / 2 s post (pipeline.cut defaults).
+stage gives rim events 4 s pre / 1 s post (pipeline.cut defaults).
 """
 from __future__ import annotations
 

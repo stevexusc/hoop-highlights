@@ -263,9 +263,10 @@ offset read from `clips.json` (Approach A — no need to re-open the original vi
   — re-encode for frame accuracy (stream copy snaps to keyframes and ruins short clips).
 - **Concat**: concat demuxer with `-c copy` — lossless and safe because all clips were
   re-encoded with identical settings by the cut stage.
-- Padding default: 3 s pre-roll / 2 s post-roll around the event timestamp (research: the
-  play develops before the make; the celebration follows). Clamped to [0, duration]; events
-  past the end of the video are skipped with a warning.
+- Padding default: 4 s pre-roll / 1 s post-roll around the event timestamp (the play develops
+  before the make, so we favour the lead-up to the basket over the aftermath; the mark is the
+  made-basket moment). Clamped to [0, duration]; events past the end of the video are skipped
+  with a warning.
 - Binary discovery: `$HOOPCLIPS_FFMPEG` / `$HOOPCLIPS_FFPROBE` overrides, else `shutil.which`;
   missing binaries produce a clear actionable error (and let tests simulate absence).
 

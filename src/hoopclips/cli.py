@@ -59,8 +59,8 @@ def _build_parser() -> argparse.ArgumentParser:
     cut = sub.add_parser("cut", help="cut padded candidate clips into <workdir>/review/")
     _add_video_argument(cut)
     cut.add_argument("--workdir", required=True, type=Path)
-    cut.add_argument("--pre", type=float, default=3.0, help="pre-roll seconds (default 3)")
-    cut.add_argument("--post", type=float, default=2.0, help="post-roll seconds (default 2)")
+    cut.add_argument("--pre", type=float, default=4.0, help="pre-roll seconds (default 4)")
+    cut.add_argument("--post", type=float, default=1.0, help="post-roll seconds (default 1)")
 
     confirm = sub.add_parser("confirm", help="move keeper clips to <workdir>/confirmed/")
     confirm.add_argument("--workdir", required=True, type=Path)
@@ -124,8 +124,8 @@ def _build_parser() -> argparse.ArgumentParser:
 
     run = sub.add_parser("run", help="detect + cut in one step")
     _add_detect_arguments(run)
-    run.add_argument("--pre", type=float, default=3.0)
-    run.add_argument("--post", type=float, default=2.0)
+    run.add_argument("--pre", type=float, default=4.0)
+    run.add_argument("--post", type=float, default=1.0)
 
     serve = sub.add_parser("serve", help="launch the local web UI over the pipeline")
     serve.add_argument("--workdir", required=True, type=Path)

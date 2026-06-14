@@ -60,7 +60,7 @@ def verify(video: Path, workdir: Path, *, frames: int = 3, model: str | None = N
     return kept
 
 
-def cut(video: Path, workdir: Path, pre: float = 3.0, post: float = 2.0) -> list[Path]:
+def cut(video: Path, workdir: Path, pre: float = 4.0, post: float = 1.0) -> list[Path]:
     video, workdir = Path(video), Path(workdir)
     if not video.exists():
         raise PipelineError(f"video not found: {video}")
