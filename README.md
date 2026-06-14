@@ -41,7 +41,7 @@ GEMINI_API_KEY=... hoopclips detect --video game.mp4 --detector gemini --workdir
 # (optional) verify each candidate with Gemini on a few frames — keeps only confirmed makes
 GEMINI_API_KEY=... hoopclips verify --video game.mp4 --workdir out/
 
-# 2. Cut padded candidate clips (default 3 s pre-roll, 2 s post-roll)
+# 2. Cut padded candidate clips (default 4 s pre-roll, 1 s post-roll)
 hoopclips cut --video game.mp4 --workdir out/
 
 # 2.5 Check where you're up to at any point
@@ -125,6 +125,18 @@ When you're done, hit **Export labels.csv** to download the timestamps, or paste
 into the timestamps box and click **Detect + cut clips** to run the full pipeline directly.
 The server also persists the marks as `labels.csv` in the workdir on upload — that file
 is the ground-truth artifact for training the local visual detector later.
+
+### Auto-label (no timestamps needed)
+
+Don't want to mark by hand? Drop your video and the app **auto-detects the hoop** — a
+median of sampled frames finds the static orange rim and draws an adjustable box over it
+(drag the body to move, the corner to resize; one-time per camera angle). Click
+**Auto-label (find makes)** and the fully-local **rim detector** runs server-side, cutting
+candidate clips straight into the Keep/Deny review — no cloud, no timestamps. It's
+recall-first (it catches every make but over-triggers, ~3:1 on a real game), so the
+Keep/Deny step is the filter, exactly as with the manual flow. Fixed-camera footage only
+(the hoop-find assumes the rim doesn't move); on handheld/panning video, mark by hand
+instead.
 
 > **Google Drive link?** Neither the browser nor an API can read a Drive file directly —
 > download it first (it must be "anyone with the link"), then drop the downloaded file.

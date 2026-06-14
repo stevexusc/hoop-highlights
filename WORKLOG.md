@@ -379,3 +379,31 @@ Real suite output:
 ```
 135 passed
 ```
+
+## 2026-06-14 — Web-app Auto-label (rim detector on-ramp) + 4 s/1 s padding + reset buttons
+
+Three web-UI changes this session, all on `master`:
+
+1. **Clip padding default 3 s/2 s → 4 s pre / 1 s post** (per Steve: more lead-up to the shot,
+   less dead time after). Flat default in `pipeline.cut`, `cli.py` (`cut`/`run`), README,
+   ARCHITECTURE; re-cut the live `out/` game (clips now 5 s). 135 tests stayed green.
+2. **Reset buttons** — `POST /api/reset` (`scope=results` keeps the video, `full` also deletes
+   it) + "Clear & re-label" / "Start over" header buttons. Never touches the central `dataset/`.
+3. **Auto-label** (brainstorm → spec → plan → subagent-driven build). Client-side hoop-box
+   auto-detect (median of 16 sampled frames → orange cluster → draggable/resizable box, contain-
+   fit mapped to the video's letterbox rect) + `POST /api/autolabel` running the rim detector
+   (`verify=False`) → clips into the existing Keep/Deny flow. No verify pass (qwen3-vl was 25 min
+   and lossy). Two-stage review caught a real HIGH coordinate bug (display scale ignored the
+   letterbox offset under `max-height:420px`) — fixed with `videoFitRect()`.
+
+Browser smoke (Playwright, port 8770, synthetic orange-ball video): pure fns
+(clampBox/medianFrame/orangeClusterBox/isOrange) all correct; coordinate fix verified live
+(`fitRect {s:1.75, offX:155}`, box renders on the painted frame, not the element box); default-
+box fallback fired (synthetic ball roams low, nothing persistent up top); Auto-label → **2
+candidate clips** rendered (t6.1, t15.1). Only console error is favicon 404.
+
+Server fully unit-tested (`test_autolabel_*`). Suite 135 → 138 (reset) → 141 (autolabel).
+
+Also recorded **IDEA-022**: fix "upload too large" — the web upload buffers the whole body in
+RAM (`rfile.read(length)` + email-parser copy); stream the video part to disk for the 100 MB–5 GB
+real games. Both `/api/upload` and `/api/autolabel` share the path.
