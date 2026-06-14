@@ -6,7 +6,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from hoopclips import dataset, ffmpeg, players
+from hoopclips import dataset, doctor, ffmpeg, players
 from hoopclips.detectors import get_detector
 from hoopclips.events import CandidateEvent, load_events, load_video, save_events, video_signature
 
@@ -67,6 +67,12 @@ def cut(video: Path, workdir: Path, pre: float = 3.0, post: float = 2.0) -> list
     candidates = workdir / "candidates.json"
     if not candidates.exists():
         raise PipelineError(f"no candidates.json in {workdir} — run detect first")
+
+    # preflight: refuse before encoding when the disk is nearly full
+    try:
+        doctor.check_free_space(workdir, video.stat().st_size, "cut")
+    except doctor.DiskSpaceError as exc:
+        raise PipelineError(str(exc)) from exc
 
     try:
         ffmpeg.ffmpeg_path()
@@ -398,6 +404,14 @@ def assemble(workdir: Path, out: Path, *, player: str | None = None) -> Path:
             f"no confirmed clips in {workdir / 'confirmed'} — move keepers there "
             f"or use: hoopclips confirm --keep 1,3,..."
         )
+
+    # preflight: refuse before encoding when the disk is nearly full
+    total_size = sum(c.stat().st_size for c in confirmed)
+    try:
+        doctor.check_free_space(out.parent.resolve(), total_size, "assemble")
+    except doctor.DiskSpaceError as exc:
+        raise PipelineError(str(exc)) from exc
+
     label = None
     if player is not None:
         try:

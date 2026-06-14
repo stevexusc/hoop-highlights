@@ -218,6 +218,13 @@ def given_no_gemini_key(monkeypatch):
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
 
 
+@given(parsers.parse("only {mb:d} MB of disk space is free"))
+def given_low_disk(monkeypatch, mb):
+    from hoopclips import doctor
+
+    monkeypatch.setattr(doctor, "_free_bytes", lambda path: mb * 1024 * 1024)
+
+
 # --- When: CLI invocations ---------------------------------------------------
 
 @when(parsers.parse("I run detect with the {detector:w} detector"))
@@ -248,6 +255,15 @@ def when_detect_missing_video(ctx, invoke):
 def when_detect_manual_parts(ctx, invoke):
     argv = ["detect", "--video", *ctx["videos"], "--detector", "manual",
             "--timestamps", ctx["timestamps"], "--workdir", ctx["workdir"]]
+    _record(ctx, "detect", invoke(argv))
+
+
+@when("I run detect on all parts")
+def when_detect_parts_low_disk(ctx, invoke):
+    # uses the setup-free stub detector; the merge preflight in source.resolve fires
+    # before detection, so this scenario tests the disk refusal, not the detector
+    argv = ["detect", "--video", *ctx["videos"], "--detector", "stub",
+            "--workdir", ctx["workdir"]]
     _record(ctx, "detect", invoke(argv))
 
 
@@ -304,6 +320,11 @@ def when_confirm_range(ctx, invoke, first, last):
 @when("I run status")
 def when_status(ctx, invoke):
     _record(ctx, "status", invoke(["status", "--workdir", ctx["workdir"]]))
+
+
+@when("I run doctor")
+def when_doctor(ctx, invoke):
+    _record(ctx, "doctor", invoke(["doctor", "--workdir", ctx["workdir"]]))
 
 
 @when(parsers.parse("I run detect with the manual detector from {start:g} to {end:g} seconds"))

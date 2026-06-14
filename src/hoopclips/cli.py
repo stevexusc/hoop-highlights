@@ -5,7 +5,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from hoopclips import __version__, pipeline, source
+from hoopclips import __version__, doctor, pipeline, source
 from hoopclips.detectors import DetectorError
 from hoopclips.events import parse_timecode
 
@@ -85,6 +85,13 @@ def _build_parser() -> argparse.ArgumentParser:
     status = sub.add_parser("status", help="show pipeline progress and the next step")
     status.add_argument("--workdir", required=True, type=Path)
 
+    doctor_cmd = sub.add_parser(
+        "doctor", help="check your setup: ffmpeg/ffprobe and free disk space — run this first"
+    )
+    doctor_cmd.add_argument("--workdir", type=Path, default=None,
+                            help="where clips will be written — disk space is checked "
+                                 "there (default: the current directory)")
+
     players = sub.add_parser(
         "players", help="scan for distinct moving player colors → roster + thumbnails"
     )
@@ -149,6 +156,8 @@ def _detect_options(args: argparse.Namespace) -> dict:
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     try:
+        if args.command == "doctor":
+            return doctor.run(args.workdir)
         # phone-split recordings: collapse a --video list into one working file
         if getattr(args, "video", None):
             args.video = source.resolve(args.video, args.workdir)
@@ -192,7 +201,8 @@ def main(argv: list[str] | None = None) -> int:
             serve_app(args.workdir, host=args.host, port=args.port,
                       open_browser=not args.no_browser)
         return 0
-    except (pipeline.PipelineError, DetectorError, source.SourceError, ValueError) as exc:
+    except (pipeline.PipelineError, DetectorError, source.SourceError,
+            doctor.DiskSpaceError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     except Exception as exc:  # pragma: no cover - unexpected crash path

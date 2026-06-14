@@ -12,15 +12,15 @@ idempotent: re-runs return the existing merged.mp4 without rewriting it, so its 
 size+mtime stay stable and any downstream caches (also keyed on size+mtime) survive
 across runs.
 
-Note: the disk-space preflight (doctor.check_free_space) is wired in the doctor task
-(VD4). Until then, merges proceed without the free-space guard.
+The disk-space preflight (doctor.check_free_space) is wired here: before a merge
+begins, check that there is room for the merged output.
 """
 from __future__ import annotations
 
 import json
 from pathlib import Path
 
-from hoopclips import ffmpeg
+from hoopclips import doctor, ffmpeg
 
 MERGED_NAME = "merged.mp4"
 MANIFEST_NAME = "merged.json"
@@ -56,6 +56,13 @@ def resolve(videos: list[Path], workdir: Path) -> Path:
     if merged.exists() and manifest and manifest.get("parts") == parts_signature:
         print(f"reusing merged video {merged} ({len(videos)} parts unchanged)")
         return merged
+
+    # preflight: refuse before encoding when the disk is nearly full
+    total_parts_size = sum(part.stat().st_size for part in videos)
+    try:
+        doctor.check_free_space(workdir, total_parts_size, "merge")
+    except doctor.DiskSpaceError as exc:
+        raise SourceError(str(exc)) from exc
 
     try:
         signatures = [ffmpeg.probe_stream_signature(part) for part in videos]
