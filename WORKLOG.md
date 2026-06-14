@@ -407,3 +407,21 @@ Server fully unit-tested (`test_autolabel_*`). Suite 135 → 138 (reset) → 141
 Also recorded **IDEA-022**: fix "upload too large" — the web upload buffers the whole body in
 RAM (`rfile.read(length)` + email-parser copy); stream the video part to disk for the 100 MB–5 GB
 real games. Both `/api/upload` and `/api/autolabel` share the path.
+
+## 2026-06-14 — Pass-through trajectory filter (rim precision, pure-CV)
+
+Steve auto-labeled a real game in the web app (8 makes kept / 22 rejected → dataset). Analysis of
+the 30 rim candidates: the peak orange-pixel count does NOT separate makes from false positives
+(make 624 vs non-make 632 px — why precision was 0.32), but the ball's **downward travel through
+the rim** does — makes show sustained orange BELOW the rim line (avg 5.6 frames; reaches deep into
+the net), misses clank and deflect (avg 2.5, often zero). New `detectors/passthrough.py` adds a
+recall-safe stage 1.5 to the rim detector: per candidate, fine sub-scan (15 fps) of a taller box
+(rim top → 2×h below), keep only events where the ball is below the rim ≥ `min_below_frames` (2).
+On by default; `--no-passthrough` disables; keeps on any extraction error (incl. empty decode).
+
+Real-data verification (the 30 labeled game_long candidates, box 854,285,92,55): **8/8 makes kept
+(recall 1.0), 12/22 false positives dropped → precision 0.27 → 0.44, review 30 → 18 clips** — at
+$0, offline, instant (roughly matching the paid Gemini-verify pass). Ceiling ~0.5: ~10 misses also
+send the ball below the rim (rattled in-and-outs, or makes by other players the human rejects).
+Benefits the web /api/autolabel flow automatically (passthrough defaults on). 163 tests (146 + 17).
+Commit d60aebd.
