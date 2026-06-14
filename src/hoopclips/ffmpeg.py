@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 
@@ -252,19 +253,38 @@ def cut_clip(video: Path, start: float, duration: float, out: Path) -> None:
     )
 
 
-def concat_clips(clips: list[Path], out: Path) -> None:
+def concat_clips(clips: list[Path], out: Path,
+                 progress_cb: Callable[[int], None] | None = None) -> None:
+    """Concat `clips` into `out` by stream copy. `progress_cb`, if given, is called with
+    ffmpeg's cumulative ``out_time_us`` (microseconds written so far) parsed from the
+    ``-progress pipe:1`` stream — observational only, it never affects the output."""
     out.parent.mkdir(parents=True, exist_ok=True)
     list_file = out.with_suffix(".concat.txt")
     list_file.write_text("".join(f"file '{c.resolve()}'\n" for c in clips))
+    argv = [
+        ffmpeg_path(),
+        "-f", "concat", "-safe", "0",
+        "-i", str(list_file),
+        "-c", "copy",
+        "-progress", "pipe:1", "-nostats",
+        "-loglevel", "error", "-y", str(out),
+    ]
+    report = progress_cb or (lambda *_: None)
     try:
-        _run(
-            [
-                ffmpeg_path(),
-                "-f", "concat", "-safe", "0",
-                "-i", str(list_file),
-                "-c", "copy",
-                "-loglevel", "error", "-y", str(out),
-            ]
-        )
+        proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        # ffmpeg writes "out_time_us=<n>" lines to pipe:1 as it muxes; parse them as they
+        # arrive so the caller can report progress. Errors still go to stderr.
+        for line in proc.stdout:
+            key, _, value = line.strip().partition("=")
+            if key == "out_time_us":
+                try:
+                    report(int(value))
+                except ValueError:
+                    pass  # ffmpeg emits "N/A" before the first packet — ignore
+        stderr = proc.stderr.read()
+        proc.wait()
+        if proc.returncode != 0:
+            tail = stderr.strip().splitlines()[-3:]
+            raise FFmpegError(f"ffmpeg failed: {' / '.join(tail)}")
     finally:
         list_file.unlink(missing_ok=True)

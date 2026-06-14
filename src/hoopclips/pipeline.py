@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import shutil
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 from hoopclips import dataset, doctor, ffmpeg, players
@@ -15,19 +16,29 @@ class PipelineError(ValueError):
     """Expected/input error: bad paths, empty inputs, missing prior stages."""
 
 
-def detect(video: Path, detector_name: str, workdir: Path, **options) -> list[CandidateEvent]:
+def detect(video: Path, detector_name: str, workdir: Path,
+           progress_cb: Callable[[str, float], None] | None = None,
+           **options) -> list[CandidateEvent]:
+    report = progress_cb or (lambda *_: None)
     video = Path(video)
     if not video.exists():
         raise PipelineError(f"video not found: {video}")
     # give segmented detectors a stable per-workdir cache dir so repeated runs reuse
     # previously scanned segments (opt-out: pass cache_dir=None explicitly)
     options.setdefault("cache_dir", Path(workdir) / "cache")
+    # hand the cb to detectors that can report their own scan progress (rim emits "scan")
+    if progress_cb is not None:
+        options["progress_cb"] = progress_cb
     detector = get_detector(detector_name)
     events = detector.detect(video, **options)
     if not events:
         raise PipelineError(
             f"no candidate events produced by detector {detector_name!r} — nothing to cut"
         )
+    # the rim detector streams its own "scan" progress; instant detectors (manual) have
+    # no inner progress, so close their phase with a single detect=1.0
+    if detector_name != "rim":
+        report("detect", 1.0)
     save_events(events, Path(workdir) / "candidates.json", video=video_signature(video))
     return events
 
@@ -60,7 +71,9 @@ def verify(video: Path, workdir: Path, *, frames: int = 3, model: str | None = N
     return kept
 
 
-def cut(video: Path, workdir: Path, pre: float = 4.0, post: float = 1.0) -> list[Path]:
+def cut(video: Path, workdir: Path, pre: float = 4.0, post: float = 1.0,
+        progress_cb: Callable[[str, float], None] | None = None) -> list[Path]:
+    report = progress_cb or (lambda *_: None)
     video, workdir = Path(video), Path(workdir)
     if not video.exists():
         raise PipelineError(f"video not found: {video}")
@@ -85,7 +98,9 @@ def cut(video: Path, workdir: Path, pre: float = 4.0, post: float = 1.0) -> list
     clips: list[Path] = []
     clip_records: list[dict] = []
     skipped = 0
-    for i, event in enumerate(load_events(candidates), start=1):
+    events = load_events(candidates)
+    total = len(events)
+    for i, event in enumerate(events, start=1):
         if event.t > duration:
             skipped += 1
             print(f"warning: skipping event {i} at t={event.t:.1f}s — past video end ({duration:.1f}s)")
@@ -97,6 +112,8 @@ def cut(video: Path, workdir: Path, pre: float = 4.0, post: float = 1.0) -> list
         clips.append(out)
         clip_records.append({"name": out.name, "index": i, "t": event.t,
                               "start": start, "pre": pre, "post": post})
+        if total:
+            report("cut", i / total)
     if skipped:
         print(f"skipped {skipped} event(s) past the video end")
     if not clips:
@@ -104,6 +121,7 @@ def cut(video: Path, workdir: Path, pre: float = 4.0, post: float = 1.0) -> list
     (workdir / "clips.json").write_text(
         json.dumps({"version": 1, "clips": clip_records}, indent=2) + "\n"
     )
+    report("cut", 1.0)  # close out the phase even if trailing events were skipped
     print(f"cut {len(clips)} candidate clip(s) into {review}")
     return clips
 
@@ -199,9 +217,10 @@ def status(workdir: Path) -> None:
         print("next: hoopclips assemble --out reel.mp4 (or confirm more clips)")
 
 
-def players_scan(video: Path, workdir: Path) -> dict:
+def players_scan(video: Path, workdir: Path,
+                 progress_cb: Callable[[str, float], None] | None = None) -> dict:
     try:
-        roster = players.scan(video, Path(workdir))
+        roster = players.scan(video, Path(workdir), progress_cb=progress_cb)
     except players.PlayersError as exc:
         raise PipelineError(str(exc)) from exc
     print(f"found {len(roster['players'])} moving player color(s) from {roster['basis']}:")
@@ -396,7 +415,9 @@ code {{ background: #eee; padding: 0.2rem 0.5rem; border-radius: 4px; }}
 """
 
 
-def assemble(workdir: Path, out: Path, *, player: str | None = None) -> Path:
+def assemble(workdir: Path, out: Path, *, player: str | None = None,
+             progress_cb: Callable[[str, float], None] | None = None) -> Path:
+    report = progress_cb or (lambda *_: None)
     workdir, out = Path(workdir), Path(out)
     confirmed = sorted((workdir / "confirmed").glob("clip_*.mp4"))
     if not confirmed:
@@ -426,10 +447,17 @@ def assemble(workdir: Path, out: Path, *, player: str | None = None) -> Path:
                 f"no confirmed clips associated with player {player!r} ({label}) — "
                 f"confirm some of their clips first, or assemble without --player"
             )
+    total = sum(ffmpeg.probe_duration(c) for c in confirmed)
+
+    def on_us(out_time_us: int) -> None:
+        if total > 0:
+            report("assemble", min(1.0, (out_time_us / 1e6) / total))
+
     try:
-        ffmpeg.concat_clips(confirmed, out)
+        ffmpeg.concat_clips(confirmed, out, progress_cb=on_us)
     except ffmpeg.FFmpegError as exc:
         raise PipelineError(str(exc)) from exc
+    report("assemble", 1.0)  # final tick (fast -c copy may parse no out_time lines)
     who = f" for {label}" if label else ""
     print(f"assembled {len(confirmed)} clip(s){who} → {out}")
     return out

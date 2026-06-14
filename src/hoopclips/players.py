@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 
 from hoopclips import ffmpeg
@@ -104,12 +105,14 @@ def _frame_pair(video: Path, t: float, duration: float):
     return frame_a, frame_b, t0
 
 
-def scan(video: Path, workdir: Path, samples: int = 8) -> dict:
+def scan(video: Path, workdir: Path, samples: int = 8,
+         progress_cb: Callable[[str, float], None] | None = None) -> dict:
     """Build the roster of distinct moving colors → players.json + thumbnail evidence.
 
     Samples frame pairs at candidate event times when candidates.json exists (that is
     where attribution matters), else uniformly across the video.
     """
+    report = progress_cb or (lambda *_: None)
     video, workdir = Path(video), Path(workdir)
     if not video.exists():
         raise PlayersError(f"video not found: {video}")
@@ -131,11 +134,14 @@ def scan(video: Path, workdir: Path, samples: int = 8) -> dict:
 
     totals: Counter = Counter()
     rgb_totals: dict[str, list[int]] = {}
+    frames_total = len(times)
     samples: dict[str, list[tuple[int, float, list[int], int, int]]] = {}
-    for t in times:
+    for frame_no, t in enumerate(times, start=1):
         try:
             frame_a, frame_b, t0 = _frame_pair(video, t, duration)
         except ffmpeg.FFmpegError:
+            if frames_total:
+                report("players", frame_no / frames_total)
             continue
         counts, boxes, rgb_sums = _diff_colors(frame_a, frame_b)
         for name, count in counts.items():
@@ -146,6 +152,8 @@ def scan(video: Path, workdir: Path, samples: int = 8) -> dict:
             samples.setdefault(name, []).append(
                 (count, t0 + PAIR_GAP, boxes[name], frame_a[0], frame_a[1])
             )
+        if frames_total:
+            report("players", frame_no / frames_total)
 
     total_motion = sum(totals.values())
     if not total_motion:

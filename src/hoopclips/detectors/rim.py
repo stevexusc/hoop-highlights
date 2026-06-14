@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import statistics
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -149,6 +150,7 @@ class RimDetector:
             end=float(end) if end is not None else None,
             segment_seconds=float(options.get("segment_seconds") or 600.0),
             cache_dir=Path(options["cache_dir"]) if options.get("cache_dir") else None,
+            progress_cb=options.get("progress_cb"),
         )
         if not samples:
             raise DetectorError(f"could not extract rim frames from {video}")
@@ -192,8 +194,10 @@ class RimDetector:
         end: float | None = None,
         segment_seconds: float = 600.0,
         cache_dir: Path | None = None,
+        progress_cb: Callable[[str, float], None] | None = None,
     ) -> list[Sample]:
         """Segmented + cached scan, same shape as the audio detector's timeline."""
+        report = progress_cb or (lambda *_: None)
         scan_start = max(0.0, start)
         scan_end = min(duration, end) if end is not None else duration
         if scan_end <= scan_start:
@@ -207,6 +211,20 @@ class RimDetector:
             bounds.append((cursor, min(cursor + segment, scan_end)))
             cursor += segment
 
+        # observational progress: fraction = frames scanned so far / expected total.
+        # SCAN_FPS frames per scanned second; guard the empty-window divide-by-zero.
+        expected_total = max(1.0, (scan_end - scan_start) * SCAN_FPS)
+        # throttle: emit only after the fraction advanced by ~0.5 s of scanned video
+        throttle = max(1, int(SCAN_FPS * 0.5))
+        frames_done = 0
+        last_emitted = -1
+
+        def report_scan() -> None:
+            nonlocal last_emitted
+            if frames_done - last_emitted >= throttle:
+                last_emitted = frames_done
+                report("scan", min(1.0, frames_done / expected_total))
+
         cache, cache_path = self._load_cache(cache_dir, video, box)
         samples: list[Sample] = []
         reused = 0
@@ -216,10 +234,18 @@ class RimDetector:
             stored = cache["segments"].get(key)
             if stored is not None:
                 samples.extend(Sample(t=t, count=count) for t, count in stored)
+                frames_done += len(stored)  # cached segments still advance the bar
+                report_scan()
                 reused += 1
                 continue
+
+            def on_frame() -> None:
+                nonlocal frames_done
+                frames_done += 1
+                report_scan()
+
             seg_samples = self._scan_segment(binary, video, box, seg_start,
-                                             seg_end - seg_start)
+                                             seg_end - seg_start, on_frame=on_frame)
             cache["segments"][key] = [[s.t, s.count] for s in seg_samples]
             dirty = True
             samples.extend(seg_samples)
@@ -231,6 +257,7 @@ class RimDetector:
             cache_path.write_text(json.dumps(cache) + "\n")
         if reused:
             print(f"reused {reused} cached segment scan(s) from {cache_path}")
+        report("scan", 1.0)  # always close the phase at 1.0 (throttle may skip the last)
         return samples
 
     def _load_cache(self, cache_dir: Path | None, video: Path,
@@ -253,10 +280,12 @@ class RimDetector:
         return empty, cache_path
 
     def _scan_segment(self, binary: str, video: Path, box: tuple[int, int, int, int],
-                      start: float, length: float) -> list[Sample]:
+                      start: float, length: float,
+                      on_frame: Callable[[], None] | None = None) -> list[Sample]:
         """Crop the rim box and stream PPM frames at SCAN_FPS, counting ball pixels
         per frame. Frames are parsed straight off the pipe — nothing accumulates in
-        memory beyond one cropped frame, whatever the segment length."""
+        memory beyond one cropped frame, whatever the segment length. `on_frame`, if
+        given, is called once per frame read (observational progress hook)."""
         x, y, w, h = box
         proc = subprocess.Popen(
             [
@@ -280,6 +309,8 @@ class RimDetector:
                 samples.append(Sample(t=start + index / SCAN_FPS,
                                       count=_count_ball_pixels(raw)))
                 index += 1
+                if on_frame is not None:
+                    on_frame()
         finally:
             stderr = proc.stderr.read().decode(errors="replace")
             proc.wait()
