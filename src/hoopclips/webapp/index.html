@@ -279,21 +279,29 @@ function clampBox(b, W, H) {
   return { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) };
 }
 
-/** Displayed-px / video-px scale factor for #labelVideo. */
-function videoDisplayScale() {
-  const v = $("labelVideo");
-  return v.clientWidth / (v.videoWidth || v.clientWidth);
+/**
+ * Contain-fit rect of the painted video within #videoWrap. The <video> preserves
+ * aspect ratio, so the painted frame is centered (pillar/letterboxed) inside the
+ * element box. Returns a uniform scale `s` (video px → display px) plus the center
+ * offsets, so the box maps to the CONTENT rect, not the element box.
+ */
+function videoFitRect() {
+  const v = $("labelVideo"), wrap = $("videoWrap");
+  const cw = wrap.clientWidth, ch = wrap.clientHeight;
+  const vw = v.videoWidth || cw, vh = v.videoHeight || ch;
+  const s = Math.min(cw / vw, ch / vh);          // contain: same scale both axes
+  return { s, offX: (cw - vw * s) / 2, offY: (ch - vh * s) / 2 };
 }
 
-/** Position the #rimBox overlay from rimBoxVid (video px → displayed px), or hide it. */
+/** Position the #rimBox overlay from rimBoxVid (video px → display px), or hide it. */
 function renderRimBox() {
   const box = $("rimBox");
   if (!rimBoxVid) { box.classList.add("hidden"); return; }
-  const scale = videoDisplayScale();
-  box.style.left = (rimBoxVid.x * scale) + "px";
-  box.style.top = (rimBoxVid.y * scale) + "px";
-  box.style.width = (rimBoxVid.w * scale) + "px";
-  box.style.height = (rimBoxVid.h * scale) + "px";
+  const { s, offX, offY } = videoFitRect();
+  box.style.left = (offX + rimBoxVid.x * s) + "px";
+  box.style.top = (offY + rimBoxVid.y * s) + "px";
+  box.style.width = (rimBoxVid.w * s) + "px";
+  box.style.height = (rimBoxVid.h * s) + "px";
   box.classList.remove("hidden");
 }
 
@@ -318,9 +326,9 @@ function defaultRimBox(W, H) {
 
   function onPointerMove(e) {
     if (!mode || !startBox) return;
-    const scale = videoDisplayScale();
-    const dx = (e.clientX - startX) / scale;
-    const dy = (e.clientY - startY) / scale;
+    const { s } = videoFitRect();
+    const dx = (e.clientX - startX) / s;
+    const dy = (e.clientY - startY) / s;
     if (mode === "move") {
       setRimBox({ x: startBox.x + dx, y: startBox.y + dy, w: startBox.w, h: startBox.h });
     } else {
@@ -619,9 +627,13 @@ function handleDroppedFile(f) {
     const vid = $("labelVideo");
     vid.src = labelerObjectURL;
     // Auto-detect the hoop box once the video has data, then restore the playhead.
+    // Guard against rapid re-drops: the object URL is reassigned per drop, so a stale
+    // in-flight detection (still seeking the now-replaced src) bails before touching state.
     vid.addEventListener("loadeddata", async () => {
+      const token = labelerObjectURL;
       setStatus("status", "finding the hoop…", "busy");
       const box = await autoDetectRimBox(vid).catch(() => null);
+      if (labelerObjectURL !== token) return;  // a newer drop owns the box now
       setRimBox(box || defaultRimBox(vid.videoWidth, vid.videoHeight));
       await seekTo(vid, 0);  // restore the playhead for labeling
       setStatus("status", box
