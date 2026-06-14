@@ -95,6 +95,17 @@
     font-size: 0.85rem; color: var(--muted); margin-top: 0.5rem; white-space: pre-wrap;
   }
   #status.error { color: var(--deny); }
+
+  #jobBar { margin-top: 0.75rem; }
+  #jobPhase { font-size: 0.85rem; color: var(--ink); margin-bottom: 0.3rem; font-weight: 600; }
+  #jobProgress {
+    width: 100%; height: 12px; display: block;
+    appearance: none; -webkit-appearance: none; border: none;
+    border-radius: 6px; overflow: hidden; background: var(--line);
+  }
+  #jobProgress::-webkit-progress-bar { background: var(--line); border-radius: 6px; }
+  #jobProgress::-webkit-progress-value { background: var(--accent); border-radius: 6px; }
+  #jobProgress::-moz-progress-bar { background: var(--accent); border-radius: 6px; }
   .spinner {
     display: inline-block; width: 14px; height: 14px; border: 2px solid var(--line);
     border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite;
@@ -229,6 +240,10 @@
     <div class="row">
       <button id="processBtn" disabled>Detect + cut clips</button>
       <span id="status"></span>
+    </div>
+    <div id="jobBar" class="hidden">
+      <div id="jobPhase"></div>
+      <progress id="jobProgress" max="100" value="0"></progress>
     </div>
   </section>
 
@@ -693,50 +708,105 @@ function refreshProcessBtn() {
   $("processBtn").disabled = !(state.file && $("timestamps").value.trim());
 }
 
+// ---- async job progress (poll /api/progress) -----------------------------
+const PHASE_LABELS = {
+  scan: "Scanning rim…", detect: "Detecting…", cut: "Cutting clips…",
+  players: "Finding players…", assemble: "Assembling reel…",
+};
+// buttons disabled for the duration of a polled job
+const JOB_BTNS = ["processBtn", "autoLabelBtn", "assembleBtn"];
+let jobPolling = false;
+
+function setJobButtonsDisabled(disabled) {
+  JOB_BTNS.forEach(id => { $(id).disabled = disabled; });
+}
+
+/**
+ * Run a long server job: caller's `startPromise` does the POST and resolves to
+ * {started:true} (or throws a 4xx/409 → we surface it via setStatus and abort).
+ * Once started, show #jobBar and poll GET /api/progress every ~400ms until done.
+ * On done: hide bar, render(snapshot) + status from snapshot.log (or show error).
+ */
+async function runJob(startPromise) {
+  if (jobPolling) return;
+  setJobButtonsDisabled(true);
+  try {
+    await startPromise;  // may throw 4xx/409 → caught below, bar never shown
+  } catch (err) {
+    setStatus("status", "error: " + err.message, "error");
+    setJobButtonsDisabled(false);
+    refreshProcessBtn();
+    refreshAutoLabelBtn();
+    return;
+  }
+  jobPolling = true;
+  const bar = $("jobBar"), prog = $("jobProgress"), phaseEl = $("jobPhase");
+  prog.value = 0;
+  phaseEl.textContent = "Working…";
+  bar.classList.remove("hidden");
+
+  const finish = () => {
+    jobPolling = false;
+    bar.classList.add("hidden");
+    setJobButtonsDisabled(false);
+    refreshProcessBtn();
+    refreshAutoLabelBtn();
+  };
+
+  const poll = async () => {
+    let p;
+    try {
+      const res = await fetch("/api/progress");
+      p = await handleRes(res);
+    } catch (err) {
+      finish();
+      setStatus("status", "error: " + err.message, "error");
+      return;
+    }
+    prog.value = p.percent || 0;
+    phaseEl.textContent = PHASE_LABELS[p.phase] || p.phase || "Working…";
+    if (p.done) {
+      finish();
+      if (p.error) {
+        setStatus("status", "error: " + p.error, "error");
+      } else if (p.snapshot) {
+        render(p.snapshot);
+        setStatus("status", (p.snapshot.log || []).join("\n"));
+      }
+      return;
+    }
+    setTimeout(poll, 400);
+  };
+  setTimeout(poll, 400);
+}
+
 // ---- process (upload → detect + cut + players) ---------------------------
-$("processBtn").addEventListener("click", async () => {
+$("processBtn").addEventListener("click", () => {
   if (!state.file) return;
   setStatus("status", "uploading + running detect / cut / players…", "busy");
-  $("processBtn").disabled = true;
   const fd = new FormData();
   fd.append("video", state.file);
   if (state.timestampsFile) fd.append("timestamps_file", state.timestampsFile);
   else fd.append("timestamps", $("timestamps").value);
-  try {
-    const data = await postForm("/api/upload", fd);
-    state.kept.clear(); state.confirmedIndices.clear();
-    render(data);
-    setStatus("status", (data.log || []).join("\n"));
-  } catch (err) {
-    setStatus("status", "error: " + err.message, "error");
-  } finally {
-    $("processBtn").disabled = false;
-  }
+  state.kept.clear(); state.confirmedIndices.clear();
+  runJob(postForm("/api/upload", fd));
 });
 
 // ---- auto-label (upload video + rim box → rim detector → clips) ----------
 function refreshAutoLabelBtn() {
+  if (jobPolling) return;  // a running job owns the disabled state
   $("autoLabelBtn").disabled = !(state.file && rimBoxVid);
 }
 refreshAutoLabelBtn();
 
-$("autoLabelBtn").addEventListener("click", async () => {
+$("autoLabelBtn").addEventListener("click", () => {
   if (!(state.file && rimBoxVid)) return;
-  setStatus("status", "auto-labeling: running the rim detector…", "busy");
-  $("autoLabelBtn").disabled = true;
-  try {
-    const fd = new FormData();
-    fd.append("video", state.file);
-    fd.append("rim", `${rimBoxVid.x},${rimBoxVid.y},${rimBoxVid.w},${rimBoxVid.h}`);
-    const data = await postForm("/api/autolabel", fd);
-    state.kept.clear(); state.confirmedIndices.clear();
-    render(data);
-    setStatus("status", (data.log || []).join("\n"));
-  } catch (err) {
-    setStatus("status", "error: " + err.message, "error");
-  } finally {
-    refreshAutoLabelBtn();
-  }
+  setStatus("status", "auto-labeling: uploading + running the rim detector…", "busy");
+  const fd = new FormData();
+  fd.append("video", state.file);
+  fd.append("rim", `${rimBoxVid.x},${rimBoxVid.y},${rimBoxVid.w},${rimBoxVid.h}`);
+  state.kept.clear(); state.confirmedIndices.clear();
+  runJob(postForm("/api/autolabel", fd));
 });
 
 // ---- confirm -------------------------------------------------------------
@@ -756,15 +826,9 @@ $("confirmBtn").addEventListener("click", async () => {
 });
 
 // ---- assemble ------------------------------------------------------------
-$("assembleBtn").addEventListener("click", async () => {
-  setStatus("actionStatus", "assembling reel…", "busy");
-  try {
-    const data = await postJSON("/api/assemble", {});
-    render(data);
-    setStatus("actionStatus", (data.log || []).join("\n"));
-  } catch (err) {
-    setStatus("actionStatus", "error: " + err.message, "error");
-  }
+$("assembleBtn").addEventListener("click", () => {
+  setStatus("status", "assembling reel…", "busy");
+  runJob(postJSON("/api/assemble", {}));
 });
 
 // ---- reset (Clear & re-label / Start over) -------------------------------
