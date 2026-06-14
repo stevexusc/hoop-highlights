@@ -118,7 +118,7 @@ def extract_context_frame(video: Path, t: float, rim_box: tuple[int, int, int, i
             ffmpeg.ffmpeg_path(),
             "-ss", f"{t:.3f}", "-i", str(video),
             "-frames:v", "1",
-            "-vf", f"crop={w}:{h}:{x}:{y},scale={TARGET_WIDTH}:-2",
+            "-vf", f"crop={w}:{h}:{x}:{y},scale={TARGET_WIDTH}:-2,format=rgb24",
             "-f", "image2pipe", "-c:v", "png",
             "-loglevel", "error", "-",
         ],

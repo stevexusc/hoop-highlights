@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import dataclasses
 import subprocess
+import tempfile
 from pathlib import Path
 
 from hoopclips import ffmpeg
@@ -105,16 +106,20 @@ def _below_counts_for_event(
     if length <= 0.0:
         return []
     x, y, w, h = box
+    stderr_file = tempfile.TemporaryFile()
     proc = subprocess.Popen(
         [
             binary,
             "-ss", f"{start:.3f}", "-t", f"{length:.3f}",
             "-i", str(video),
-            "-vf", f"crop={w}:{h}:{x}:{y},fps={fps:g}",
+            # format=rgb24 → 8-bit PPM even from 10-bit sources (see rim._scan_segment).
+            "-vf", f"crop={w}:{h}:{x}:{y},fps={fps:g},format=rgb24",
             "-f", "image2pipe", "-c:v", "ppm",
             "-loglevel", "error", "-",
         ],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        # stderr to a temp file, not a pipe — see rim._scan_segment: a full stderr pipe
+        # deadlocks ffmpeg's stdout on noisy (e.g. VFR) footage while we stream PPM.
+        stdout=subprocess.PIPE, stderr=stderr_file,
     )
     counts: list[int] = []
     try:
@@ -125,8 +130,11 @@ def _below_counts_for_event(
             fw, fh, raw = frame
             counts.append(below_rim_count(fw, fh, raw, rim_bottom_local))
     finally:
-        stderr = proc.stderr.read().decode(errors="replace")
+        proc.stdout.close()
         proc.wait()
+        stderr_file.seek(0)
+        stderr = stderr_file.read().decode(errors="replace")
+        stderr_file.close()
     if proc.returncode != 0:
         raise ffmpeg.FFmpegError(
             f"pass-through scan failed for {video} at t={t:.2f}s: {stderr.strip()[-200:]}"

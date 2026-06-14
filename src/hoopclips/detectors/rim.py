@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import statistics
 import subprocess
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -287,16 +288,22 @@ class RimDetector:
         memory beyond one cropped frame, whatever the segment length. `on_frame`, if
         given, is called once per frame read (observational progress hook)."""
         x, y, w, h = box
+        stderr_file = tempfile.TemporaryFile()
         proc = subprocess.Popen(
             [
                 binary,
                 "-ss", f"{start:.3f}", "-t", f"{length:.3f}",
                 "-i", str(video),
-                "-vf", f"crop={w}:{h}:{x}:{y},fps={SCAN_FPS:g}",
+                # format=rgb24 forces 8-bit RGB so the PPM is P6/255 even from 10-bit
+                # sources (e.g. DJI yuv420p10le) — our PPM reader only accepts 8-bit.
+                "-vf", f"crop={w}:{h}:{x}:{y},fps={SCAN_FPS:g},format=rgb24",
                 "-f", "image2pipe", "-c:v", "ppm",
                 "-loglevel", "error", "-",
             ],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            # stderr to a temp file, not a pipe: ffmpeg can emit copious per-frame
+            # warnings on variable-frame-rate footage (e.g. DJI 60fps), which would fill
+            # the OS stderr pipe and DEADLOCK ffmpeg's stdout while we stream PPM frames.
+            stdout=subprocess.PIPE, stderr=stderr_file,
         )
         samples: list[Sample] = []
         index = 0
@@ -312,8 +319,13 @@ class RimDetector:
                 if on_frame is not None:
                     on_frame()
         finally:
-            stderr = proc.stderr.read().decode(errors="replace")
+            # close stdout first so a still-running ffmpeg gets EPIPE and exits (no hang on
+            # the exception path), then drain the stderr file for any error message.
+            proc.stdout.close()
             proc.wait()
+            stderr_file.seek(0)
+            stderr = stderr_file.read().decode(errors="replace")
+            stderr_file.close()
         if proc.returncode != 0:
             raise DetectorError(
                 f"rim scan failed for {video}: {stderr.strip()[-200:]}"

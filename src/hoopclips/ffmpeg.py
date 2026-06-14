@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import subprocess
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
@@ -172,7 +173,8 @@ def extract_frame_pair(video: Path, t: float, gap: float, width: int) -> list[tu
             ffmpeg_path(),
             "-ss", f"{t:.3f}", "-t", f"{gap * 1.5 + 0.2:.3f}",
             "-i", str(video),
-            "-vf", f"fps={1.0 / gap:g},scale={width}:-2",
+            # format=rgb24 → 8-bit PPM even from 10-bit sources (e.g. DJI yuv420p10le)
+            "-vf", f"fps={1.0 / gap:g},scale={width}:-2,format=rgb24",
             "-frames:v", "2",
             "-f", "image2pipe", "-c:v", "ppm",
             "-loglevel", "error", "-",
@@ -219,7 +221,7 @@ def save_frame(video: Path, t: float, width: int, out: Path) -> None:
         [
             ffmpeg_path(),
             "-ss", f"{t:.3f}", "-i", str(video),
-            "-frames:v", "1", "-vf", f"scale={width}:-2",
+            "-frames:v", "1", "-vf", f"scale={width}:-2,format=rgb24",
             "-loglevel", "error", "-y", str(out),
         ]
     )
@@ -231,7 +233,7 @@ def save_frame_crop(video: Path, t: float, x: int, y: int, w: int, h: int, out: 
         [
             ffmpeg_path(),
             "-ss", f"{t:.3f}", "-i", str(video),
-            "-frames:v", "1", "-vf", f"crop={w}:{h}:{x}:{y}",
+            "-frames:v", "1", "-vf", f"crop={w}:{h}:{x}:{y},format=rgb24",
             "-loglevel", "error", "-y", str(out),
         ]
     )
@@ -270,10 +272,13 @@ def concat_clips(clips: list[Path], out: Path,
         "-loglevel", "error", "-y", str(out),
     ]
     report = progress_cb or (lambda *_: None)
+    stderr_file = tempfile.TemporaryFile()
     try:
-        proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        # stderr to a temp file, not a pipe: we stream stdout (progress lines) in the loop
+        # below, so a full stderr pipe would deadlock ffmpeg (same hazard as the PPM scans).
+        proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=stderr_file, text=True)
         # ffmpeg writes "out_time_us=<n>" lines to pipe:1 as it muxes; parse them as they
-        # arrive so the caller can report progress. Errors still go to stderr.
+        # arrive so the caller can report progress. Errors still go to stderr (the file).
         for line in proc.stdout:
             key, _, value = line.strip().partition("=")
             if key == "out_time_us":
@@ -281,10 +286,13 @@ def concat_clips(clips: list[Path], out: Path,
                     report(int(value))
                 except ValueError:
                     pass  # ffmpeg emits "N/A" before the first packet — ignore
-        stderr = proc.stderr.read()
+        proc.stdout.close()
         proc.wait()
         if proc.returncode != 0:
+            stderr_file.seek(0)
+            stderr = stderr_file.read().decode(errors="replace")
             tail = stderr.strip().splitlines()[-3:]
             raise FFmpegError(f"ffmpeg failed: {' / '.join(tail)}")
     finally:
+        stderr_file.close()
         list_file.unlink(missing_ok=True)
