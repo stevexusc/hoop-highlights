@@ -93,6 +93,32 @@ def given_empty_timestamps(ctx):
     ctx["timestamps"] = path
 
 
+@given(parsers.parse("a manual timestamp file with makes at {t1:g} and {t2:g} seconds"))
+def given_timestamps_at(ctx, t1, t2):
+    path = ctx["tmp"] / "makes_at.csv"
+    path.write_text(f"time,note\n{t1},make one\n{t2},make two\n")
+    ctx["timestamps"] = path
+
+
+# --- Given: multi-file (phone-split) videos ----------------------------------
+
+@given("the burst game video split into 2 sequential parts")
+def given_burst_video_parts(ctx, burst_video_parts):
+    ctx["videos"] = list(burst_video_parts)
+    ctx["burst_times"] = [5.5, 14.5]
+
+
+@given("the burst game video split into 2 parts with different resolutions")
+def given_burst_video_parts_mismatched(ctx, burst_video_parts_mismatched):
+    ctx["videos"] = list(burst_video_parts_mismatched)
+    ctx["burst_times"] = [5.5, 14.5]
+
+
+@given("a nonexistent extra part")
+def given_missing_part(ctx):
+    ctx["videos"] = ctx["videos"] + [ctx["tmp"] / "no_such_part.mp4"]
+
+
 # --- Given: prepared pipeline state -----------------------------------------
 
 @given(parsers.parse("cut candidate clips for {n:d} events"))
@@ -216,6 +242,33 @@ def when_detect_missing_video(ctx, invoke):
     argv = ["detect", "--video", missing, "--detector", "manual",
             "--timestamps", ctx["timestamps"], "--workdir", ctx["workdir"]]
     _record(ctx, "detect", invoke(argv))
+
+
+@when("I run detect with the manual detector on all parts")
+def when_detect_manual_parts(ctx, invoke):
+    argv = ["detect", "--video", *ctx["videos"], "--detector", "manual",
+            "--timestamps", ctx["timestamps"], "--workdir", ctx["workdir"]]
+    _record(ctx, "detect", invoke(argv))
+
+
+@when("I record the merged video's modification time")
+def when_record_merged_mtime(ctx):
+    import os
+
+    merged = ctx["workdir"] / "merged.mp4"
+    assert merged.exists(), f"no merged.mp4 in {ctx['workdir']} to record"
+    ctx["merged_mtime_ns"] = os.stat(merged).st_mtime_ns
+
+
+@when("I run detect with the manual detector on all parts again")
+def when_detect_manual_parts_again(ctx, invoke):
+    when_detect_manual_parts(ctx, invoke)
+
+
+@when("I run cut on all parts with default padding")
+def when_cut_parts(ctx, invoke):
+    argv = ["cut", "--video", *ctx["videos"], "--workdir", ctx["workdir"]]
+    _record(ctx, "cut", invoke(argv))
 
 
 @when(parsers.parse("I run cut with {pre:g} seconds pre-roll and {post:g} seconds post-roll"))
@@ -557,3 +610,48 @@ def then_roster_ball_hint(ctx, color):
 def then_roster_no_ball_hint(ctx, color):
     entry = _roster_entry(ctx, color)
     assert not entry.get("hint"), f"{color} entry unexpectedly hinted: {entry['hint']!r}"
+
+
+# --- Then: multi-file (phone-split) ------------------------------------------
+
+@then(parsers.parse("each candidate event is within {tolerance:g} seconds of a known burst"))
+def then_events_near_bursts(ctx, tolerance):
+    import json as _json
+
+    path = ctx["workdir"] / "candidates.json"
+    assert path.exists(), f"no candidates.json in {ctx['workdir']}"
+    candidates = _json.loads(path.read_text())
+    events = candidates if isinstance(candidates, list) else candidates.get("events", [])
+    for event in events:
+        t = event["t"] if isinstance(event, dict) else event.t
+        nearest = min(abs(t - burst) for burst in ctx["burst_times"])
+        assert nearest <= tolerance, (
+            f"event at t={t:.2f}s is {nearest:.2f}s from the nearest burst "
+            f"{ctx['burst_times']}"
+        )
+
+
+@then("the merged video's modification time is unchanged")
+def then_merged_mtime_unchanged(ctx):
+    import os
+
+    assert "merged_mtime_ns" in ctx, "merged mtime was never recorded"
+    merged = ctx["workdir"] / "merged.mp4"
+    assert merged.exists(), f"no merged.mp4 in {ctx['workdir']}"
+    after = os.stat(merged).st_mtime_ns
+    assert after == ctx["merged_mtime_ns"], (
+        f"merged.mp4 was rewritten on re-run: mtime {ctx['merged_mtime_ns']} -> {after}"
+    )
+
+
+@then(parsers.parse('the merge manifest records mode "{mode}"'))
+def then_merge_manifest_mode(ctx, mode):
+    import json as _json
+
+    manifest_path = ctx["workdir"] / "merged.json"
+    assert manifest_path.exists(), f"no merged.json in {ctx['workdir']}"
+    manifest = _json.loads(manifest_path.read_text())
+    assert manifest.get("mode") == mode, (
+        f"merge manifest mode {manifest.get('mode')!r}, wanted {mode!r}"
+    )
+    assert (ctx["workdir"] / "merged.mp4").exists(), "no merged.mp4 in the workdir"

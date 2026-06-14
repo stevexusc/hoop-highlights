@@ -5,13 +5,24 @@ import argparse
 import sys
 from pathlib import Path
 
-from hoopclips import __version__, pipeline
+from hoopclips import __version__, pipeline, source
 from hoopclips.detectors import DetectorError
 from hoopclips.events import parse_timecode
 
 
+_VIDEO_HELP = (
+    "input video; pass several paths (or repeat --video) when the phone split the "
+    "recording — they are merged into <workdir>/merged.mp4 before any processing"
+)
+
+
+def _add_video_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--video", required=True, type=Path, action="extend",
+                        nargs="+", help=_VIDEO_HELP)
+
+
 def _add_detect_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--video", required=True, type=Path)
+    _add_video_argument(parser)
     parser.add_argument("--detector", default="manual")
     parser.add_argument("--timestamps", type=Path, help="CSV/JSON file for the manual detector")
     parser.add_argument("--workdir", required=True, type=Path)
@@ -46,7 +57,7 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_detect_arguments(detect)
 
     cut = sub.add_parser("cut", help="cut padded candidate clips into <workdir>/review/")
-    cut.add_argument("--video", required=True, type=Path)
+    _add_video_argument(cut)
     cut.add_argument("--workdir", required=True, type=Path)
     cut.add_argument("--pre", type=float, default=3.0, help="pre-roll seconds (default 3)")
     cut.add_argument("--post", type=float, default=2.0, help="post-roll seconds (default 2)")
@@ -77,7 +88,7 @@ def _build_parser() -> argparse.ArgumentParser:
     players = sub.add_parser(
         "players", help="scan for distinct moving player colors → roster + thumbnails"
     )
-    players.add_argument("--video", required=True, type=Path)
+    _add_video_argument(players)
     players.add_argument("--workdir", required=True, type=Path)
 
     pick = sub.add_parser("pick", help="pick whose highlights to produce (roster id or color)")
@@ -86,21 +97,21 @@ def _build_parser() -> argparse.ArgumentParser:
     pick.add_argument("--name", help="optional display name for the picked player")
 
     rank = sub.add_parser("rank", help="rank candidate events by the picked player's presence")
-    rank.add_argument("--video", required=True, type=Path)
+    _add_video_argument(rank)
     rank.add_argument("--workdir", required=True, type=Path)
 
     associate = sub.add_parser(
         "associate",
         help="score every roster color per event → clip→player(s) presence in clip_players.json",
     )
-    associate.add_argument("--video", required=True, type=Path)
+    _add_video_argument(associate)
     associate.add_argument("--workdir", required=True, type=Path)
 
     review = sub.add_parser("review", help="render <workdir>/review.html — all clips on one page")
     review.add_argument("--workdir", required=True, type=Path)
 
     verify = sub.add_parser("verify", help="Gemini per-candidate check — keep only confirmed makes")
-    verify.add_argument("--video", required=True, type=Path)
+    _add_video_argument(verify)
     verify.add_argument("--workdir", required=True, type=Path)
     verify.add_argument("--frames", type=int, default=3, help="frames sampled per candidate (default 3)")
 
@@ -138,6 +149,9 @@ def _detect_options(args: argparse.Namespace) -> dict:
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     try:
+        # phone-split recordings: collapse a --video list into one working file
+        if getattr(args, "video", None):
+            args.video = source.resolve(args.video, args.workdir)
         if args.command == "detect":
             events = pipeline.detect(args.video, args.detector, args.workdir, **_detect_options(args))
             print(f"detected {len(events)} candidate event(s) → {args.workdir / 'candidates.json'}")
@@ -178,7 +192,7 @@ def main(argv: list[str] | None = None) -> int:
             serve_app(args.workdir, host=args.host, port=args.port,
                       open_browser=not args.no_browser)
         return 0
-    except (pipeline.PipelineError, DetectorError, ValueError) as exc:
+    except (pipeline.PipelineError, DetectorError, source.SourceError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     except Exception as exc:  # pragma: no cover - unexpected crash path

@@ -6,6 +6,7 @@ demuxer with `-c copy`, safe because every clip was re-encoded with identical se
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -58,6 +59,89 @@ def probe_duration(video: Path) -> float:
     if proc.returncode != 0 or not proc.stdout.strip():
         raise FFmpegError(f"could not probe duration of {video}: {proc.stderr.strip()[:200]}")
     return float(proc.stdout.strip())
+
+
+def _unreadable(video: Path, stderr: str) -> FFmpegError:
+    """Plain-language error for a file ffprobe cannot make sense of."""
+    detail = stderr.strip().splitlines()[-1][:160] if stderr.strip() else "no detail from ffprobe"
+    return FFmpegError(
+        f"could not read {video} — it does not look like a playable video file; "
+        f"if it came from a phone or camera, copy it again and re-try "
+        f"(detail: {detail})"
+    )
+
+
+def probe_stream_signature(video: Path) -> dict:
+    """Encoding signature of the first video/audio stream — the parameters that decide
+    whether several parts can be concatenated by stream copy (they must all match)."""
+    proc = subprocess.run(
+        [
+            ffprobe_path(), "-v", "error",
+            "-show_entries",
+            "stream=codec_type,codec_name,width,height,pix_fmt,r_frame_rate,sample_rate,channels",
+            "-of", "json", str(video),
+        ],
+        capture_output=True, text=True,
+    )
+    if proc.returncode != 0:
+        raise _unreadable(video, proc.stderr)
+    try:
+        streams = json.loads(proc.stdout).get("streams", [])
+    except ValueError as exc:
+        raise FFmpegError(f"unparseable ffprobe output for {video}") from exc
+    video_sig: dict | None = None
+    audio_sig: dict | None = None
+    for stream in streams:
+        if stream.get("codec_type") == "video" and video_sig is None:
+            video_sig = {
+                "codec": stream.get("codec_name"),
+                "width": stream.get("width"), "height": stream.get("height"),
+                "pix_fmt": stream.get("pix_fmt"), "fps": stream.get("r_frame_rate"),
+            }
+        elif stream.get("codec_type") == "audio" and audio_sig is None:
+            audio_sig = {
+                "codec": stream.get("codec_name"),
+                "sample_rate": stream.get("sample_rate"),
+                "channels": stream.get("channels"),
+            }
+    if video_sig is None:
+        raise FFmpegError(f"no video stream in {video}")
+    return {"video": video_sig, "audio": audio_sig}
+
+
+def concat_reencode(parts: list[Path], out: Path) -> None:
+    """Concat-filter fallback for parts whose encodings do not match: normalize every
+    part to the first part's frame size/rate and re-encode once. Stream-copy concat
+    would be invalid here, so one lossy generation is the price of a merge."""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    first = probe_stream_signature(parts[0])
+    width, height = first["video"]["width"], first["video"]["height"]
+    fps = first["video"]["fps"] or "30"
+    has_audio = first["audio"] is not None
+
+    argv: list[str] = [ffmpeg_path()]
+    filters: list[str] = []
+    pads: list[str] = []
+    for i, part in enumerate(parts):
+        argv += ["-i", str(part)]
+        filters.append(f"[{i}:v]scale={width}:{height},setsar=1,fps={fps}[v{i}]")
+        pads.append(f"[v{i}]")
+        if has_audio:
+            filters.append(f"[{i}:a]aresample=44100,aformat=channel_layouts=stereo[a{i}]")
+            pads.append(f"[a{i}]")
+    filters.append(
+        f"{''.join(pads)}concat=n={len(parts)}:v=1:a={1 if has_audio else 0}"
+        f"[v]{'[a]' if has_audio else ''}"
+    )
+    argv += ["-filter_complex", ";".join(filters), "-map", "[v]"]
+    if has_audio:
+        argv += ["-map", "[a]", "-c:a", "aac"]
+    argv += [
+        "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+        "-movflags", "+faststart",
+        "-loglevel", "error", "-y", str(out),
+    ]
+    _run(argv)
 
 
 def probe_dimensions(video: Path) -> tuple[int, int]:
