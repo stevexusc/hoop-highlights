@@ -352,6 +352,104 @@ function defaultRimBox(W, H) {
 // keep the overlay aligned when the video is responsively resized
 window.addEventListener("resize", renderRimBox);
 
+// ---- rim auto-detection (median frame + orange cluster) -------------------
+const RIM_SAMPLE_FRAMES = 16;
+const RIM_CANVAS_W = 480;
+
+/**
+ * Per-pixel, per-channel temporal median across `frames`.
+ * `frames` is an array of Uint8ClampedArray (RGBA, identical length).
+ * The static hoop survives the median; moving players/ball average out.
+ * Uses the lower-median vals[(n-1)>>1] after sorting each channel's samples.
+ * Returns a Uint8ClampedArray (RGBA, alpha forced to 255).
+ */
+function medianFrame(frames) {
+  const n = frames.length;
+  const len = frames[0].length;
+  const out = new Uint8ClampedArray(len);
+  const mid = (n - 1) >> 1;
+  const vals = new Array(n);
+  for (let i = 0; i < len; i += 4) {
+    for (let c = 0; c < 3; c++) {
+      for (let f = 0; f < n; f++) vals[f] = frames[f][i + c];
+      vals.sort((a, b) => a - b);
+      out[i + c] = vals[mid];
+    }
+    out[i + 3] = 255;
+  }
+  return out;
+}
+
+/** Rim-detector orange predicate: warm, red>green>blue, clear red/blue gap. */
+function isOrange(r, g, b) {
+  return r >= 100 && r <= 235 && r > g && g > b && (r - b) >= 45;
+}
+
+/**
+ * Bounding box of orange pixels in the UPPER 60% of the frame (canvas px),
+ * or null if fewer than 6 orange pixels are found.
+ */
+function orangeClusterBox(pixels, w, h) {
+  const yMax = Math.floor(h * 0.6);
+  let minX = w, minY = h, maxX = -1, maxY = -1, count = 0;
+  for (let y = 0; y < yMax; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      if (isOrange(pixels[i], pixels[i + 1], pixels[i + 2])) {
+        if (x < minX) minX = x;
+        if (y < minY) minY = y;
+        if (x > maxX) maxX = x;
+        if (y > maxY) maxY = y;
+        count++;
+      }
+    }
+  }
+  if (count < 6) return null;
+  return { x: minX, y: minY, w: maxX - minX + 1, h: maxY - minY + 1 };
+}
+
+/** Resolve once the video has seeked to time t (seconds). */
+function seekTo(video, t) {
+  return new Promise((resolve) => {
+    video.addEventListener("seeked", () => resolve(), { once: true });
+    video.currentTime = t;
+  });
+}
+
+/**
+ * Sample RIM_SAMPLE_FRAMES evenly-spaced frames onto a downscaled canvas,
+ * take their temporal median, find the persistent orange cluster (the hoop),
+ * scale back to video px, pad 30% each side, clamp to the frame.
+ * Returns a box in video px, or null if no cluster is found.
+ */
+async function autoDetectRimBox(video) {
+  if (!isFinite(video.duration)) return null;
+  const scale = RIM_CANVAS_W / video.videoWidth;
+  const cw = RIM_CANVAS_W;
+  const ch = Math.round(video.videoHeight * scale);
+  const canvas = document.createElement("canvas");
+  canvas.width = cw; canvas.height = ch;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  const frames = [];
+  for (let k = 0; k < RIM_SAMPLE_FRAMES; k++) {
+    await seekTo(video, video.duration * (k + 0.5) / RIM_SAMPLE_FRAMES);
+    ctx.drawImage(video, 0, 0, cw, ch);
+    frames.push(ctx.getImageData(0, 0, cw, ch).data.slice());
+  }
+  const med = medianFrame(frames);
+  const box = orangeClusterBox(med, cw, ch);
+  if (!box) return null;
+  // canvas px → video px
+  const vx = box.x / scale, vy = box.y / scale;
+  const vw = box.w / scale, vh = box.h / scale;
+  // pad 30% on each side
+  const padded = {
+    x: vx - vw * 0.3, y: vy - vh * 0.3,
+    w: vw * 1.6, h: vh * 1.6,
+  };
+  return clampBox(padded, video.videoWidth, video.videoHeight);
+}
+
 // ---- pure helper functions -----------------------------------------------
 
 /**
@@ -517,9 +615,15 @@ function handleDroppedFile(f) {
     labelerObjectURL = URL.createObjectURL(f);
     const vid = $("labelVideo");
     vid.src = labelerObjectURL;
-    // TEMPORARY (replaced in Task 4): show a default rim box once the video loads.
-    vid.addEventListener("loadeddata", () => {
-      setRimBox(defaultRimBox(vid.videoWidth, vid.videoHeight));
+    // Auto-detect the hoop box once the video has data, then restore the playhead.
+    vid.addEventListener("loadeddata", async () => {
+      setStatus("status", "finding the hoop…", "busy");
+      const box = await autoDetectRimBox(vid).catch(() => null);
+      setRimBox(box || defaultRimBox(vid.videoWidth, vid.videoHeight));
+      await seekTo(vid, 0);  // restore the playhead for labeling
+      setStatus("status", box
+        ? "hoop box auto-detected — drag to adjust, then Auto-label"
+        : "couldn't find the hoop — drag the box over it, then Auto-label");
     }, { once: true });
     $("labelerError").classList.add("hidden");
     $("labelerPanel").classList.remove("hidden");
