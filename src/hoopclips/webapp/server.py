@@ -184,18 +184,39 @@ def _stream_multipart(
     scanner = _MultipartScanner(reader, delimiter, crlf_delim)
 
     parts: dict[str, dict] = {}
-    scanner.skip_to_first_delimiter()
-    while True:
-        if scanner.at_end_of_body():
-            break
-        headers = scanner.read_part_headers()
-        name, filename = _part_disposition(headers)
-        if name is not None and filename is not None and name == file_field:
-            part = _stream_file_part(scanner, dest_dir, filename, tail_keep)
-        else:
-            part = _read_text_part(scanner, filename, max_field_bytes, tail_keep)
-        if name is not None:
-            parts[name] = part
+    # Streamed file parts keep their ``.part`` path until the WHOLE body parses cleanly,
+    # so a truncated/malformed upload never leaves a complete-looking final video behind.
+    temp_files: list[Path] = []
+    try:
+        scanner.skip_to_first_delimiter()
+        while True:
+            if scanner.at_end_of_body():
+                break
+            headers = scanner.read_part_headers()
+            name, filename = _part_disposition(headers)
+            if name is not None and filename is not None and name == file_field:
+                part = _stream_file_part(scanner, dest_dir, filename, tail_keep)
+                temp_files.append(part["path"])
+            else:
+                part = _read_text_part(scanner, filename, max_field_bytes, tail_keep)
+            if name is not None:
+                parts[name] = part
+    except BaseException:
+        # Any failure (truncation, malformed headers, field cap, write error) must leave
+        # no partial output — sweep every ``.part`` written so far before propagating.
+        for temp_path in temp_files:
+            with contextlib.suppress(OSError):
+                temp_path.unlink(missing_ok=True)
+        raise
+
+    # Parse succeeded: atomically promote each streamed file to its final name.
+    for part in parts.values():
+        temp_path = part.get("path")
+        if temp_path is None:
+            continue
+        final_path = dest_dir / _safe_name(part["filename"])
+        temp_path.replace(final_path)
+        part["path"] = final_path
     return parts
 
 
@@ -218,15 +239,24 @@ def _part_disposition(headers: bytes) -> tuple[str | None, str | None]:
 def _stream_file_part(
     scanner: "_MultipartScanner", dest_dir: Path, filename: str, tail_keep: int
 ) -> dict:
-    """Stream one part's body to ``dest_dir/<safe>.part`` then rename to ``dest_dir/<safe>``."""
+    """Stream one part's body to a ``dest_dir/<safe>.part`` temp file.
+
+    Returns ``{"filename": str, "path": Path}`` where ``path`` is the ``.part`` temp file;
+    :func:`_stream_multipart` renames it to its final name only after the whole body has
+    parsed cleanly. A mid-stream write failure unlinks the temp file before re-raising, so
+    no orphaned ``.part`` survives.
+    """
     safe = _safe_name(filename)
-    final_path = dest_dir / safe
     temp_path = dest_dir / (safe + ".part")
-    with temp_path.open("wb") as handle:
-        for piece in scanner.iter_part_body(tail_keep):
-            handle.write(piece)
-    temp_path.replace(final_path)
-    return {"filename": filename, "path": final_path}
+    try:
+        with temp_path.open("wb") as handle:
+            for piece in scanner.iter_part_body(tail_keep):
+                handle.write(piece)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            temp_path.unlink(missing_ok=True)
+        raise
+    return {"filename": filename, "path": temp_path}
 
 
 def _read_text_part(
@@ -799,6 +829,9 @@ def _reset_workdir(workdir: Path) -> None:
                  "labels.csv", "timestamps.csv", "timestamps.json"):
         with contextlib.suppress(FileNotFoundError):
             (workdir / name).unlink()
+    # Backstop: sweep any leftover streamed-upload temp file from an aborted request.
+    for temp_path in workdir.glob("*.part"):
+        temp_path.unlink(missing_ok=True)
 
 
 def make_server(workdir: Path, host: str, port: int) -> ThreadingHTTPServer:

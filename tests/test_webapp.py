@@ -124,6 +124,27 @@ def test_stream_multipart_text_field_cap(tmp_path):
     assert excinfo.value.status == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
 
 
+def test_stream_multipart_truncated_leaves_no_video(tmp_path):
+    """A truncated body (no closing boundary) must 4xx and leave the workdir empty.
+
+    The video part's body never reaches its closing ``--boundary``, so the parse must
+    fail — and because the final rename is deferred until the whole body parses cleanly,
+    neither a complete-looking ``game.mp4`` nor a stray ``game.mp4.part`` may survive.
+    """
+    body, content_type = _multipart([
+        ("timestamps", None, b"00:08\n"),
+        ("video", "game.mp4", b"\x00\x01partialvideobytes"),
+    ])
+    # Lop off the trailing closing boundary so the video part is left unterminated.
+    truncated = body[: body.rindex(b"\r\n--")]
+    with pytest.raises(server.WebError):
+        server._stream_multipart(
+            io.BytesIO(truncated), content_type, len(truncated), tmp_path
+        )
+    # No video and no temp file: the failed upload left the workdir empty.
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_safe_name_strips_path_and_specials():
     assert server._safe_name("../../etc/passwd") == "passwd"
     assert server._safe_name("My Game (1).mp4") == "My_Game__1_.mp4"
