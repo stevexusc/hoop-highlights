@@ -101,7 +101,7 @@ browser**. The video plays locally (no upload to the server):
 - The live sidebar shows every mark as you add them.
 
 When you're done, hit **Export labels.csv** to download the timestamps, or paste them
-into the timestamps box and click **Upload + detect** to run the full pipeline directly.
+into the timestamps box and click **Detect + cut clips** to run the full pipeline directly.
 The server also persists the marks as `labels.csv` in the workdir on upload — that file
 is the ground-truth artifact for training the local visual detector later.
 

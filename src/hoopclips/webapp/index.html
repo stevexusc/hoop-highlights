@@ -385,6 +385,9 @@ fileInput.addEventListener("change", () => {
 function handleDroppedFile(f) {
   if (VIDEO_RE.test(f.name) || f.type.startsWith("video/")) {
     state.file = f;
+    // A fresh video means we'll label it in-browser; drop any stale dropped CSV so the
+    // programmatically-filled #timestamps (which doesn't fire `input`) wins on upload.
+    state.timestampsFile = null;
     $("fileName").textContent = "video: " + f.name;
     refreshProcessBtn();
     // reveal the labeler panel and assign object URL

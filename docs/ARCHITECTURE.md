@@ -172,8 +172,8 @@ browser rather than sourcing them from a scorebook app.
 - **Object-URL local playback** — when the user drops a video file, the browser assigns
   it a `blob:` object URL (`URL.createObjectURL`). The `<video id="labelVideo">` element
   plays that URL directly from disk; no bytes are uploaded to the server until the user
-  hits **Upload + detect**. This keeps even large game files fast to play.
-- **`M` / `O` mark keys** — pressing `M` records `{ t: video.currentTime, note: "" }`;
+  hits **Detect + cut clips**. This keeps even large game files fast to play.
+- **`M` / `O` mark keys** — pressing `M` records `{ t: video.currentTime, note: "make" }`;
   pressing `O` records `{ t, note: "opponent" }`. The listener is only active while the
   labeler panel is visible, so keys don't fire during normal clip review.
 - **Nudge + replay** — each mark in the sidebar has −2s / −½s / +½s / +2s buttons
@@ -182,7 +182,7 @@ browser rather than sourcing them from a scorebook app.
   whole segment.
 - **The marks → `#timestamps` seam** — clicking **Export labels.csv** triggers a
   browser-side CSV download of the current marks. The marks are also auto-populated
-  into the timestamps textarea: when the user proceeds to **Upload + detect**, the
+  into the timestamps textarea: when the user proceeds to **Detect + cut clips**, the
   server's `_materialize_timestamps` reads that textarea, writes it to disk as the
   input file, and feeds it to the manual detector — the unchanged upload/detect flow
   handles everything from that point.
