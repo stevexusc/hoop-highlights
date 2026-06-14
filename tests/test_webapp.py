@@ -221,6 +221,40 @@ def test_upload_requires_timestamps(live_server):
     assert "timestamps" in detail["error"]
 
 
+def test_autolabel_runs_rim_detector(live_server, rim_make_video, rim_fixture_spec):
+    """The rim detector finds the two through-the-rim drops in the fixture, with no
+    timestamps supplied — just the rim box."""
+    client, _ = live_server
+    body, content_type = _multipart([
+        ("rim", None, rim_fixture_spec.encode()),
+        ("video", "rim_makes.mp4", Path(rim_make_video).read_bytes()),
+    ])
+    snap = json.loads(client.post_multipart("/api/autolabel", body, content_type).read())
+    assert len(snap["clips"]) == 2
+
+
+def test_autolabel_requires_rim_box(live_server, rim_make_video):
+    client, _ = live_server
+    body, content_type = _multipart([
+        ("video", "rim_makes.mp4", Path(rim_make_video).read_bytes()),
+    ])
+    with pytest.raises(urllib.error.HTTPError) as excinfo:
+        client.post_multipart("/api/autolabel", body, content_type)
+    assert excinfo.value.code == HTTPStatus.BAD_REQUEST
+
+
+def test_autolabel_rejects_box_outside_frame(live_server, rim_make_video):
+    """A rim box outside the 320×240 frame is a 400, not a 500."""
+    client, _ = live_server
+    body, content_type = _multipart([
+        ("rim", None, b"300,200,100,100"),
+        ("video", "rim_makes.mp4", Path(rim_make_video).read_bytes()),
+    ])
+    with pytest.raises(urllib.error.HTTPError) as excinfo:
+        client.post_multipart("/api/autolabel", body, content_type)
+    assert excinfo.value.code == HTTPStatus.BAD_REQUEST
+
+
 def test_full_flow_upload_confirm_assemble(live_server, players_video):
     """The whole UX path against a real synthetic video: upload + detect/cut/players,
     confirm one clip, assemble the reel, and confirm the served media stream + ranges."""
@@ -277,3 +311,51 @@ def test_media_path_traversal_blocked(live_server):
     with pytest.raises(urllib.error.HTTPError) as excinfo:
         client.get("/media/../../etc/hosts")
     assert excinfo.value.code in (HTTPStatus.FORBIDDEN, HTTPStatus.NOT_FOUND)
+
+
+def test_reset_results_keeps_video_full_removes_it(live_server):
+    """`scope=results` clears clips/labels/reel but keeps the uploaded video so the
+    user can re-label without re-dragging; `scope=full` also removes the video. The
+    central training dataset/ lives outside the workdir, so reset never touches it."""
+    client, httpd = live_server
+    wd = httpd.state.workdir
+    # seed the workdir as if a game had been processed
+    (wd / "review").mkdir(parents=True, exist_ok=True)
+    (wd / "review" / "clip_001_t8.0.mp4").write_bytes(b"x")
+    (wd / "candidates.json").write_text("{}")
+    (wd / "labels.csv").write_text("8,make\n")
+    (wd / "reel.mp4").write_bytes(b"x")
+    video = wd / "game.mp4"
+    video.write_bytes(b"fakevideo")
+    httpd.state.video = video
+
+    # results: artifacts gone, video retained and still registered
+    snap = json.loads(client.post_json("/api/reset", {"scope": "results"}).read())
+    assert snap["clips"] == [] and snap["reel"] is None
+    assert not (wd / "candidates.json").exists()
+    assert not (wd / "labels.csv").exists()
+    assert not (wd / "review").exists()
+    assert video.exists()
+    assert httpd.state.video == video
+
+    # full: the video is removed too, back to the drop-zone
+    snap = json.loads(client.post_json("/api/reset", {"scope": "full"}).read())
+    assert not video.exists()
+    assert httpd.state.video is None
+
+
+def test_reset_defaults_to_results_scope(live_server):
+    """An empty body defaults to the safe (keep-video) scope."""
+    client, httpd = live_server
+    video = httpd.state.workdir / "game.mp4"
+    video.write_bytes(b"fakevideo")
+    httpd.state.video = video
+    client.post_json("/api/reset", {})
+    assert video.exists() and httpd.state.video == video
+
+
+def test_reset_rejects_unknown_scope(live_server):
+    client, _ = live_server
+    with pytest.raises(urllib.error.HTTPError) as excinfo:
+        client.post_json("/api/reset", {"scope": "bogus"})
+    assert excinfo.value.code == HTTPStatus.BAD_REQUEST

@@ -11,6 +11,8 @@ GET  /                 the single page (``index.html`` next to this module)
 GET  /api/state        JSON snapshot of the workdir pipeline state
 POST /api/upload       multipart: ``video`` file (+ optional ``timestamps`` text or
                        ``timestamps_file``) → detect + cut + players, returns state
+POST /api/autolabel    multipart: ``video`` file + ``rim`` ``x,y,w,h`` box → rim detector
+                       (no verify pass) detect + cut + players, returns state
 POST /api/confirm      JSON ``{"keep": "1,3-5"}`` → pipeline.confirm, returns state
 POST /api/assemble     → pipeline.assemble → ``reel.mp4``, returns ``{"reel": ...}``
 POST /api/reset        JSON ``{"scope": "results"|"full"}`` → clear workdir; ``full`` also
@@ -42,6 +44,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 from hoopclips import pipeline, players
+from hoopclips.detectors import DetectorError
 from hoopclips.events import load_events
 
 HERE = Path(__file__).resolve().parent
@@ -347,6 +350,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path == "/api/upload":
                 self._handle_upload()
+            elif path == "/api/autolabel":
+                self._handle_autolabel()
             elif path == "/api/confirm":
                 self._handle_confirm()
             elif path == "/api/assemble":
@@ -375,6 +380,39 @@ class Handler(BaseHTTPRequestHandler):
         with self.state.lock:
             _reset_workdir(self.state.workdir)
             log = _run_pipeline_upload(self.state, parts)
+            snapshot = self.state.snapshot()
+        snapshot["log"] = log
+        self._send_json(snapshot)
+
+    def _handle_autolabel(self) -> None:
+        """Run the rim detector on the upload, using the browser-supplied ``rim`` box.
+
+        No timestamps and no verify pass — the rim detector over-triggers by design
+        (recall 1.0) and the Keep/Deny step is the filter.
+        """
+        content_type = self.headers.get("Content-Type", "")
+        if "multipart/form-data" not in content_type:
+            raise WebError(
+                HTTPStatus.BAD_REQUEST, "auto-label upload must be multipart/form-data"
+            )
+        parts = _parse_multipart(self._read_body(), content_type)
+        rim_part = parts.get("rim")
+        if not rim_part or not rim_part["content"].strip():
+            raise WebError(HTTPStatus.BAD_REQUEST, "no rim box — supply rim=x,y,w,h")
+        rim_spec = rim_part["content"].decode("utf-8", "replace").strip()
+        with self.state.lock:
+            _reset_workdir(self.state.workdir)
+            try:
+                log = _run_detect_pipeline(
+                    self.state, parts.get("video"), "rim", rim=rim_spec, verify=False
+                )
+            except pipeline.PipelineError:
+                raise WebError(
+                    HTTPStatus.BAD_REQUEST,
+                    "no makes found — adjust the rim box over the hoop and try again",
+                )
+            except DetectorError as exc:
+                raise WebError(HTTPStatus.BAD_REQUEST, str(exc))
             snapshot = self.state.snapshot()
         snapshot["log"] = log
         self._send_json(snapshot)
