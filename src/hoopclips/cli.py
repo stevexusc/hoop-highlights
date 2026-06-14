@@ -42,6 +42,11 @@ def _add_detect_arguments(parser: argparse.ArgumentParser) -> None:
         help="skip the per-event verify pass (rim: candidates are not confirmed "
              "by the local vision model)",
     )
+    parser.add_argument(
+        "--no-passthrough", dest="passthrough", action="store_false", default=True,
+        help="skip the pure-CV pass-through filter (rim: keep every spike, including "
+             "clanks whose ball never travels below the rim line)",
+    )
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -150,6 +155,7 @@ def _detect_options(args: argparse.Namespace) -> dict:
         options["segment_seconds"] = args.segment_seconds
     if getattr(args, "no_verify", False):
         options["verify"] = False
+    options["passthrough"] = getattr(args, "passthrough", True)
     return options
 
 

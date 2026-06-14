@@ -154,6 +154,16 @@ class RimDetector:
             raise DetectorError(f"could not extract rim frames from {video}")
         events = self.events_from_timeline(samples, w * h)
 
+        # Stage 1.5: a pure-CV pass-through filter drops candidates whose ball never
+        # travels below the rim line (a rim clank, not a make). No ML, no network —
+        # just below-rim ball-pixel counts. Recall-safe: keeps on any extraction error.
+        if events and options.get("passthrough", True):
+            from hoopclips.detectors import passthrough
+            events = passthrough.filter_candidates(
+                video, events, box, duration, (width, height),
+                min_below_frames=int(options.get("min_below_frames", 2)),
+            )
+
         # Optional stage two: a LOCAL vision model double-checks each candidate
         # ("is the ball passing through the hoop?"). Footage never leaves the
         # machine; with no runtime listening, detection proceeds unverified.
