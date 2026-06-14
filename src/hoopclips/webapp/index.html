@@ -224,6 +224,9 @@
     </div>
 
     <div class="row">
+      <button id="autoLabelBtn" disabled>Auto-label (find makes)</button>
+    </div>
+    <div class="row">
       <button id="processBtn" disabled>Detect + cut clips</button>
       <span id="status"></span>
     </div>
@@ -699,6 +702,31 @@ $("processBtn").addEventListener("click", async () => {
   }
 });
 
+// ---- auto-label (upload video + rim box → rim detector → clips) ----------
+function refreshAutoLabelBtn() {
+  $("autoLabelBtn").disabled = !(state.file && rimBoxVid);
+}
+refreshAutoLabelBtn();
+
+$("autoLabelBtn").addEventListener("click", async () => {
+  if (!(state.file && rimBoxVid)) return;
+  setStatus("status", "auto-labeling: running the rim detector…", "busy");
+  $("autoLabelBtn").disabled = true;
+  try {
+    const fd = new FormData();
+    fd.append("video", state.file);
+    fd.append("rim", `${rimBoxVid.x},${rimBoxVid.y},${rimBoxVid.w},${rimBoxVid.h}`);
+    const data = await postForm("/api/autolabel", fd);
+    state.kept.clear(); state.confirmedIndices.clear();
+    render(data);
+    setStatus("status", (data.log || []).join("\n"));
+  } catch (err) {
+    setStatus("status", "error: " + err.message, "error");
+  } finally {
+    refreshAutoLabelBtn();
+  }
+});
+
 // ---- confirm -------------------------------------------------------------
 $("confirmBtn").addEventListener("click", async () => {
   const keep = [...state.kept].sort((a, b) => a - b).join(",");
@@ -752,6 +780,10 @@ async function doReset(scope) {
       $("labelerToggle").classList.add("hidden");
       $("exportCsvBtn").disabled = true;
       $("copyClipboardBtn").disabled = true;
+      // the video is gone, so the rim box no longer applies
+      rimBoxVid = null;
+      renderRimBox();
+      refreshAutoLabelBtn();
     }
     refreshProcessBtn();
     setStatus("status", (data.log || []).join("\n"));
