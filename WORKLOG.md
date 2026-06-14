@@ -354,3 +354,28 @@ pytest (`test_materialize_timestamps_writes_labels_csv`,
 `test_materialize_timestamps_labels_csv_from_json_escapes_notes`).
 
 Full suite (real output): `71 passed in 14.68s`
+
+## 2026-06-14 — visual detector + friends brought onto master (from the overnight IDEA-015 stack)
+
+Consolidated the genuinely-new overnight work (IDEA-015, which contained the stacked 001–006)
+onto master as a `visual-detector` feature, dropping the parts superseded since they were built
+(audio re-add, old per-detector padding dict, old gemini changes, the audio-`train` mode):
+
+- **`rim` detector** (`detectors/rim.py`) — the visual-main detector: orange-ball spikes in a
+  fixed `--rim x,y,w,h` region, segmented cached scan, 3/2 padding. Validated on the real game
+  (34 events, 6/6 frame-verified makes hit; audio had got 4/6).
+- **`local_vlm`** (`detectors/local_vlm.py`) — offline Ollama VLM verify pass over urllib (no
+  deps); never drops events; no-ops gracefully when no local runtime answers. `--no-verify` skips.
+- **`source.py`** — multi-file (phone-split) `--video a.mp4 b.mp4` → one idempotent `merged.mp4`.
+- **`doctor.py`** — `hoopclips doctor` env/disk report + a `check_free_space` preflight on the
+  write-heavy stages (cut / assemble / merge).
+
+Each ported task was spec- + quality-reviewed; reviews caught (and fixed) several stray
+references to the removed `audio` detector. IDEA-019 (per-player) merged just before this.
+Suite climbed 87 → 117 (rim) → 124 (local_vlm) → 130 (source) → 135 (doctor).
+
+Real suite output:
+
+```
+135 passed
+```

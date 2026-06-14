@@ -72,6 +72,16 @@ hoopclips assemble --workdir out/ --out sam.mp4 --player p01      # by roster id
 hoopclips assemble --workdir out/ --out sam.mp4 --player jersey-23  # by exact attribution
 #   (no --player → the whole team's confirmed clips, exactly as before)
 
+# fully-local visual detection (no crowd noise needed): scan a fixed rim region
+hoopclips detect --video game.mp4 --detector rim --rim 820,250,140,110 --workdir out/
+#   (offline verify: a local Ollama VLM checks each rim candidate — set HOOPCLIPS_OLLAMA_URL; never a cloud API)
+
+# phone-split recording? pass the parts in order — merged once into out/merged.mp4
+hoopclips detect --video part1.mp4 part2.mp4 --detector rim --rim 820,250,140,110 --workdir out/
+
+# check the machine is ready (ffmpeg + free disk) before a run
+hoopclips doctor
+
 # detect+cut in one step:
 hoopclips run --video game.mp4 --detector manual --timestamps makes.csv --workdir out/
 ```
@@ -166,6 +176,7 @@ time,note,player
 | name | what it does |
 |---|---|
 | `manual` | timestamps from CSV/JSON — always works, no dependencies |
+| `rim` | **visual, fully local**: scans a fixed rim region (`--rim x,y,w,h`, a one-time per-camera box) for the ball passing through — finds makes with no crowd noise (6/6 on the real demo game). Optional offline Ollama-VLM verify pass (`HOOPCLIPS_OLLAMA_URL`; `--no-verify` to skip). |
 | `gemini` | Gemini video understanding finds made baskets; needs `GEMINI_API_KEY`. ⚠️ Use a **paid-tier** key for youth footage — the free tier may train on uploads. |
 | `stub` | fixed events, for tests |
 

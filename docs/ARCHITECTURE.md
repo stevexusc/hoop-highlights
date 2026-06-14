@@ -20,6 +20,8 @@ src/hoopclips/
 ├── pipeline.py          # stage orchestration + workdir layout
 ├── ffmpeg.py            # ffmpeg/ffprobe discovery, probe, frame extract/crop, re-encode cut, concat
 ├── players.py           # moving-color roster, pick, presence rank (pure stdlib over PPM frames)
+├── source.py            # multi-file (phone-split) --video list → one merged.mp4 (idempotent manifest)
+├── doctor.py            # `hoopclips doctor` env/disk report + check_free_space() preflight
 ├── webapp/
 │   ├── __init__.py      # serve() entry point wired by cli.py
 │   ├── server.py        # ThreadingHTTPServer handler: multipart parse, AppState, all routes
@@ -28,6 +30,8 @@ src/hoopclips/
     ├── __init__.py      # registry: get_detector(name), DetectorError types
     ├── manual.py        # CSV/JSON timestamp file → events (no ML deps)
     ├── stub.py          # deterministic events for tests
+    ├── rim.py           # SHIPPED visual detector: orange-ball spikes in a fixed --rim region (cached scan)
+    ├── local_vlm.py     # offline Ollama VLM verify pass for rim candidates (urllib, no deps, never drops events)
     └── gemini.py        # Gemini video-understanding detector, gated on GEMINI_API_KEY
 ```
 
