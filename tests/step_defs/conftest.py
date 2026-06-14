@@ -23,6 +23,29 @@ def given_placeholder_video(ctx):
     ctx["video"] = fake
 
 
+@given(parsers.parse(
+    "a synthetic rim video with ball drops through the rim at {t1:g} and {t2:g} seconds"
+))
+def given_rim_make_video(ctx, rim_make_video, rim_fixture_spec, t1, t2):
+    ctx["video"] = rim_make_video
+    ctx["drop_times"] = [t1, t2]
+    ctx["rim_spec"] = rim_fixture_spec
+
+
+@given("a synthetic rim video where the ball never enters the rim region")
+def given_rim_miss_video(ctx, rim_miss_video, rim_fixture_spec):
+    ctx["video"] = rim_miss_video
+    ctx["rim_spec"] = rim_fixture_spec
+
+
+@given(parsers.parse("a candidates file with a rim event at {t:g} seconds"))
+def given_rim_candidate(ctx, rim_make_video, t):
+    from hoopclips.events import CandidateEvent, save_events
+
+    ctx["video"] = rim_make_video
+    save_events([CandidateEvent(t=t, source="rim")], ctx["workdir"] / "candidates.json")
+
+
 @given("a synthetic players video with a red player and a blue player")
 def given_players_video(ctx, players_video):
     ctx["video"] = players_video
@@ -177,6 +200,8 @@ def when_detect(ctx, invoke, detector):
             "--workdir", ctx["workdir"]]
     if detector == "manual":
         argv += ["--timestamps", ctx["timestamps"]]
+    if detector == "rim" and ctx.get("rim_spec"):
+        argv += ["--rim", ctx["rim_spec"]]
     _record(ctx, "detect", invoke(argv))
 
 
@@ -197,6 +222,12 @@ def when_detect_missing_video(ctx, invoke):
 def when_cut(ctx, invoke, pre, post):
     argv = ["cut", "--video", ctx["video"], "--workdir", ctx["workdir"],
             "--pre", pre, "--post", post]
+    _record(ctx, "cut", invoke(argv))
+
+
+@when("I run cut with default padding")
+def when_cut_default(ctx, invoke):
+    argv = ["cut", "--video", ctx["video"], "--workdir", ctx["workdir"]]
     _record(ctx, "cut", invoke(argv))
 
 
@@ -324,6 +355,17 @@ def then_clip_durations(ctx, expected):
     for clip in clips:
         dur = probe_duration(clip)
         assert abs(dur - expected) < 0.6, f"{clip.name}: duration {dur:.2f}s, wanted ~{expected}s"
+
+
+@then(parsers.parse("review clip {idx:d} is about {expected:g} seconds long"))
+def then_clip_duration_at(ctx, idx, expected):
+    from hoopclips.ffmpeg import probe_duration
+
+    clips = sorted((ctx["workdir"] / "review").glob("clip_*.mp4"))
+    by_index = {int(p.name.split("_")[1]): p for p in clips}
+    assert idx in by_index, f"no review clip with index {idx}: {sorted(by_index)}"
+    dur = probe_duration(by_index[idx])
+    assert abs(dur - expected) < 0.6, f"clip {idx}: duration {dur:.2f}s, wanted ~{expected}s"
 
 
 @then("the output warns about a skipped event")

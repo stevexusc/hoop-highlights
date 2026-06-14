@@ -17,6 +17,15 @@ def _add_detect_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--workdir", required=True, type=Path)
     parser.add_argument("--start", help="only detect from this time (seconds or mm:ss)")
     parser.add_argument("--end", help="only detect up to this time (seconds or mm:ss)")
+    parser.add_argument(
+        "--rim", metavar="X,Y,W,H",
+        help="rim region for the rim detector: x,y,w,h in pixels "
+             "(e.g. 820,250,140,110 — open a frame in an image viewer to find the box)",
+    )
+    parser.add_argument(
+        "--segment-seconds", type=float, default=600.0,
+        help="scan segment length in seconds for segmented detectors (default 600)",
+    )
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -112,6 +121,10 @@ def _detect_options(args: argparse.Namespace) -> dict:
         options["start"] = parse_timecode(args.start)
     if args.end is not None:
         options["end"] = parse_timecode(args.end)
+    if getattr(args, "rim", None):
+        options["rim"] = args.rim
+    if getattr(args, "segment_seconds", None) is not None:
+        options["segment_seconds"] = args.segment_seconds
     return options
 
 

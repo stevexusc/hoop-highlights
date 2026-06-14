@@ -19,6 +19,9 @@ def detect(video: Path, detector_name: str, workdir: Path, **options) -> list[Ca
     video = Path(video)
     if not video.exists():
         raise PipelineError(f"video not found: {video}")
+    # give segmented detectors a stable per-workdir cache dir so repeated runs reuse
+    # previously scanned segments (opt-out: pass cache_dir=None explicitly)
+    options.setdefault("cache_dir", Path(workdir) / "cache")
     detector = get_detector(detector_name)
     events = detector.detect(video, **options)
     if not events:

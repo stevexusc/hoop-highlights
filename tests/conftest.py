@@ -96,6 +96,75 @@ def ball_video(tmp_path_factory) -> Path:
     return path
 
 
+def _rim_video(tmp_path_factory, name: str, drops: bool) -> Path:
+    """20-second fixed-camera 'rim' fixture: dark-green court, a ball-colored box
+    roaming along the floor (orange motion that must NOT trigger the rim detector),
+    and — when `drops` — two passes where the ball falls straight through the rim
+    region at x 150–190 / y 70–106: in the region ~6.0–6.4 s and ~15.0–15.4 s.
+
+    The ball color 0xc86428 (r200 g100 b40) sits inside the real-ball histogram from
+    the IDEA-001 frame audit (r 128–220, r > g > b, r − b ≥ 50)."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        pytest.skip("ffmpeg not installed — required to generate the synthetic video fixture")
+    path = tmp_path_factory.mktemp("video") / name
+    inputs = [
+        "color=c=0x2e5d3a:s=320x240:r=10:d=20 [bg]",
+        "color=c=0xc86428:s=12x12:r=10:d=20 [roam]",
+    ]
+    chains = []
+    if drops:
+        inputs += [
+            "color=c=0xc86428:s=12x12:r=10:d=20 [drop1]",
+            "color=c=0xc86428:s=12x12:r=10:d=20 [drop2]",
+        ]
+        chains += [
+            "[bg][roam] overlay=x='mod(20+45*t,300)':y=200 [m1]",
+            "[m1][drop1] overlay=x=164:y='(t-5.5)*120':enable='between(t,5.5,7.0)' [m2]",
+            "[m2][drop2] overlay=x=164:y='(t-14.5)*120':enable='between(t,14.5,16.0)' [out]",
+        ]
+    else:
+        chains += ["[bg][roam] overlay=x='mod(20+45*t,300)':y=200 [out]"]
+    filter_complex = ";".join(inputs + chains)
+    subprocess.run(
+        [
+            ffmpeg,
+            "-filter_complex", filter_complex,
+            "-map", "[out]",
+            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+            "-loglevel", "error", "-y", str(path),
+        ],
+        check=True,
+    )
+    return path
+
+
+@pytest.fixture(scope="session")
+def rim_fixture_spec() -> str:
+    """The rim region of the rim fixtures, as a --rim x,y,w,h spec."""
+    return "150,70,40,36"
+
+
+@pytest.fixture(scope="session")
+def rim_make_video(tmp_path_factory) -> Path:
+    """Ball drops through the rim region around 6.2 s and 15.2 s."""
+    return _rim_video(tmp_path_factory, "rim_makes.mp4", drops=True)
+
+
+@pytest.fixture(scope="session")
+def rim_miss_video(tmp_path_factory) -> Path:
+    """The roaming ball never enters the rim region."""
+    return _rim_video(tmp_path_factory, "rim_misses.mp4", drops=False)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_local_vlm(monkeypatch):
+    """Tests never reach a real local VLM runtime (the suite must be green with or
+    without Ollama running): the endpoint defaults to an unused port; scenarios that
+    want a runtime point this at a scripted in-process server instead."""
+    monkeypatch.setenv("HOOPCLIPS_OLLAMA_URL", "http://127.0.0.1:9")
+
+
 @pytest.fixture(autouse=True)
 def _redirect_dataset_env(tmp_path, monkeypatch):
     """Redirect $HOOPCLIPS_DATASET to a per-test temp dir so no test ever

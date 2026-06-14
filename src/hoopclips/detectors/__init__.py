@@ -29,12 +29,14 @@ class Detector(Protocol):
 def get_detector(name: str) -> Detector:
     from hoopclips.detectors.gemini import GeminiDetector
     from hoopclips.detectors.manual import ManualDetector
+    from hoopclips.detectors.rim import RimDetector
     from hoopclips.detectors.stub import StubDetector
 
     registry: dict[str, type] = {
         ManualDetector.name: ManualDetector,
         StubDetector.name: StubDetector,
         GeminiDetector.name: GeminiDetector,
+        RimDetector.name: RimDetector,
     }
     try:
         return registry[name]()
