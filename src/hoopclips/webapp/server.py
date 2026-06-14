@@ -35,6 +35,7 @@ import re
 import shutil
 import threading
 import webbrowser
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -72,6 +73,59 @@ class AppState:
     workdir: Path
     video: Path | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
+
+    # Single background-job progress record. The three video routes start a job, hand the
+    # heavy pipeline work to a daemon worker thread, and the client polls GET /api/progress.
+    # Every mutator below takes ``lock`` only briefly — the heavy ffmpeg work runs OUTSIDE
+    # any held lock, so a poll never blocks on the pipeline.
+    job: str | None = None
+    phase: str = ""
+    percent: int = 0
+    done: bool = False
+    error: str | None = None
+    result_snapshot: dict | None = None
+
+    def start_job(self, name: str) -> None:
+        """Begin a job named *name*, or raise 409 if one is already running.
+
+        Resets the progress record. A job is "running" while ``job`` is set and not yet
+        ``done``; a finished job (done=True) does not block the next one.
+        """
+        with self.lock:
+            if self.job is not None and not self.done:
+                raise WebError(HTTPStatus.CONFLICT, "a job is already running")
+            self.job = name
+            self.phase = ""
+            self.percent = 0
+            self.done = False
+            self.error = None
+            self.result_snapshot = None
+
+    def set_progress(self, phase: str, fraction: float) -> None:
+        """Record the current phase + percentage (fraction clamped to [0,1])."""
+        with self.lock:
+            self.phase = phase
+            self.percent = int(max(0.0, min(1.0, fraction)) * 100)
+
+    def finish_job(self, error: str | None = None, snapshot: dict | None = None) -> None:
+        """Mark the running job complete, carrying either an error or a result snapshot."""
+        with self.lock:
+            self.done = True
+            self.error = error
+            self.result_snapshot = snapshot
+
+    def progress_view(self) -> dict:
+        """A JSON-safe view of the progress record for GET /api/progress."""
+        with self.lock:
+            return {
+                "running": self.job is not None and not self.done,
+                "job": self.job,
+                "phase": self.phase,
+                "percent": self.percent,
+                "done": self.done,
+                "error": self.error,
+                "snapshot": self.result_snapshot,
+            }
 
     def snapshot(self) -> dict:
         """A JSON-safe view of the current pipeline state, read off the workdir."""
@@ -406,61 +460,53 @@ def _safe_name(filename: str) -> str:
 # Pipeline orchestration (the work the UI buttons trigger)
 # ---------------------------------------------------------------------------
 
-def _run_detect_pipeline(
-    state: AppState,
-    video_part: dict | None,
-    detector_name: str,
-    *,
-    log: list[str] | None = None,
-    **detect_options,
-) -> list[str]:
-    """Save the uploaded video, then detect → cut → players with *detector_name*.
+def _validate_video_part(video_part: dict | None) -> Path:
+    """Request-thread validation: the upload must carry a video of a supported type.
 
-    Shared tail of every upload route: the manual (`/api/upload`) and rim
-    (`/api/autolabel`) flows differ only in which detector + options they pass in.
-    ``players`` failures (e.g. no motion on a synthetic clip) are non-fatal — the
-    roster is an optional hint, not a gate on confirming clips.
+    Runs synchronously (before the worker is spawned) so a bad/missing video file still
+    yields an immediate 4xx. Returns the on-disk path _stream_multipart already wrote.
     """
     if not video_part or not video_part.get("filename"):
         raise WebError(HTTPStatus.BAD_REQUEST, "no video file in the upload")
     suffix = Path(video_part["filename"]).suffix.lower()
     if suffix and suffix not in _VIDEO_SUFFIXES:
         raise WebError(HTTPStatus.BAD_REQUEST, f"unsupported video type {suffix!r}")
+    return video_part["path"]
 
-    # The video was already streamed to disk by _stream_multipart; use it in place.
-    video_path = video_part["path"]
+
+def _run_detect_pipeline(
+    state: AppState,
+    video_path: Path,
+    detector_name: str,
+    *,
+    log: list[str] | None = None,
+    progress_cb: Callable[[str, float], None] | None = None,
+    **detect_options,
+) -> list[str]:
+    """detect → cut → players for an already-saved video with *detector_name*.
+
+    The WORKER-thread body shared by both upload routes: the manual (`/api/upload`) and
+    rim (`/api/autolabel`) flows differ only in which detector + options they pass in.
+    *video_path* was already streamed to disk + validated on the request thread; the
+    optional *progress_cb* is threaded into the slow ops so the bar reflects real work.
+    ``players`` failures (e.g. no motion on a synthetic clip) are non-fatal — the roster
+    is an optional hint, not a gate on confirming clips.
+    """
     state.video = video_path
-
     log = log if log is not None else []
     events = _capture(
-        log, pipeline.detect, video_path, detector_name, state.workdir, **detect_options
+        log, pipeline.detect, video_path, detector_name, state.workdir,
+        progress_cb=progress_cb, **detect_options,
     )
     log.append(f"detected {len(events)} candidate event(s)")
-    clips = _capture(log, pipeline.cut, video_path, state.workdir)
+    clips = _capture(log, pipeline.cut, video_path, state.workdir, progress_cb=progress_cb)
     log.append(f"cut {len(clips)} clip(s)")
     try:
-        _capture(log, pipeline.players_scan, video_path, state.workdir)
+        _capture(log, pipeline.players_scan, video_path, state.workdir,
+                 progress_cb=progress_cb)
     except pipeline.PipelineError as exc:
         log.append(f"players: skipped ({exc})")
     return log
-
-
-def _run_pipeline_upload(state: AppState, parts: dict[str, dict]) -> list[str]:
-    """detect → cut → players for a freshly uploaded video. Returns log lines.
-
-    The manual detector needs timestamps; the UI supplies them as pasted text or a
-    dropped CSV/JSON.
-    """
-    timestamps_path = _materialize_timestamps(state.workdir, parts)
-    if timestamps_path is None:
-        raise WebError(
-            HTTPStatus.BAD_REQUEST,
-            "no timestamps — paste made-basket times (one per line, seconds or mm:ss) "
-            "or drop a CSV/JSON",
-        )
-    return _run_detect_pipeline(
-        state, parts.get("video"), "manual", timestamps=timestamps_path
-    )
 
 
 def _materialize_timestamps(workdir: Path, parts: dict[str, dict]) -> Path | None:
@@ -572,6 +618,8 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/state":
                 with self.state.lock:
                     self._send_json(self.state.snapshot())
+            elif path == "/api/progress":
+                self._send_json(self.state.progress_view())
             elif path == "/reel":
                 self._send_file_with_ranges(self.state.workdir / "reel.mp4", "video/mp4")
             elif path.startswith("/media/"):
@@ -613,32 +661,59 @@ class Handler(BaseHTTPRequestHandler):
             self._send_error_json(HTTPStatus.INTERNAL_SERVER_ERROR, repr(exc))
 
     def _handle_upload(self) -> None:
+        """Stream + validate the upload on the REQUEST thread, then run detect→cut→players
+        on a background worker. Bad input (non-multipart, oversized, missing video, no
+        timestamps) still returns an immediate 4xx; the worker reports the rest via
+        GET /api/progress. ``self.rfile`` is fully consumed before this returns.
+        """
         content_type = self.headers.get("Content-Type", "")
         if "multipart/form-data" not in content_type:
             raise WebError(HTTPStatus.BAD_REQUEST, "upload must be multipart/form-data")
         content_length = int(self.headers.get("Content-Length", 0))
         if content_length > MAX_UPLOAD_BYTES:
             raise WebError(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "upload too large")
-        workdir = self.state.workdir
-        with self.state.lock:
-            # Clean the dir before streaming the new video into it, then refuse up front
-            # if there isn't room for the upload (clearer than a mid-write disk error).
-            _reset_workdir(workdir)
-            try:
-                doctor.check_free_space(workdir, content_length, "upload")
-            except doctor.DiskSpaceError as exc:
-                raise WebError(HTTPStatus.INSUFFICIENT_STORAGE, str(exc))
-            parts = _stream_multipart(self.rfile, content_type, content_length, workdir)
-            log = _run_pipeline_upload(self.state, parts)
-            snapshot = self.state.snapshot()
-        snapshot["log"] = log
-        self._send_json(snapshot)
+
+        # Reserve the single job slot first (→ 409 if busy) so we don't clobber a running
+        # job's workdir; if any request-thread validation below fails, release it again.
+        self.state.start_job("upload")
+        try:
+            workdir = self.state.workdir
+            with self.state.lock:
+                # Clean the dir before streaming the new video into it, then refuse up
+                # front if there isn't room (clearer than a mid-write disk error).
+                _reset_workdir(workdir)
+                try:
+                    doctor.check_free_space(workdir, content_length, "upload")
+                except doctor.DiskSpaceError as exc:
+                    raise WebError(HTTPStatus.INSUFFICIENT_STORAGE, str(exc))
+                parts = _stream_multipart(self.rfile, content_type, content_length, workdir)
+            video_path = _validate_video_part(parts.get("video"))
+            timestamps_path = _materialize_timestamps(workdir, parts)
+            if timestamps_path is None:
+                raise WebError(
+                    HTTPStatus.BAD_REQUEST,
+                    "no timestamps — paste made-basket times (one per line, seconds or "
+                    "mm:ss) or drop a CSV/JSON",
+                )
+        except BaseException:
+            # Validation/streaming failed on the request thread: free the job slot so the
+            # client can retry, then propagate (do_POST renders the WebError as a 4xx).
+            self.state.finish_job(error="cancelled")
+            raise
+
+        self._spawn_pipeline_worker(
+            video_path, "manual", timestamps=timestamps_path
+        )
+        self._send_json({"started": True})
 
     def _handle_autolabel(self) -> None:
         """Run the rim detector on the upload, using the browser-supplied ``rim`` box.
 
         No timestamps and no verify pass — the rim detector over-triggers by design
-        (recall 1.0) and the Keep/Deny step is the filter.
+        (recall 1.0) and the Keep/Deny step is the filter. Stream + validate on the
+        request thread; the rim-detect→cut→players work runs on a worker, so the
+        box-outside-frame / no-makes errors surface via GET /api/progress, not as a
+        synchronous 4xx.
         """
         content_type = self.headers.get("Content-Type", "")
         if "multipart/form-data" not in content_type:
@@ -648,32 +723,30 @@ class Handler(BaseHTTPRequestHandler):
         content_length = int(self.headers.get("Content-Length", 0))
         if content_length > MAX_UPLOAD_BYTES:
             raise WebError(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "upload too large")
-        workdir = self.state.workdir
-        with self.state.lock:
-            _reset_workdir(workdir)
-            try:
-                doctor.check_free_space(workdir, content_length, "upload")
-            except doctor.DiskSpaceError as exc:
-                raise WebError(HTTPStatus.INSUFFICIENT_STORAGE, str(exc))
-            parts = _stream_multipart(self.rfile, content_type, content_length, workdir)
+
+        self.state.start_job("autolabel")
+        try:
+            workdir = self.state.workdir
+            with self.state.lock:
+                _reset_workdir(workdir)
+                try:
+                    doctor.check_free_space(workdir, content_length, "upload")
+                except doctor.DiskSpaceError as exc:
+                    raise WebError(HTTPStatus.INSUFFICIENT_STORAGE, str(exc))
+                parts = _stream_multipart(self.rfile, content_type, content_length, workdir)
             rim_part = parts.get("rim")
             if not rim_part or not rim_part["content"].strip():
                 raise WebError(HTTPStatus.BAD_REQUEST, "no rim box — supply rim=x,y,w,h")
             rim_spec = rim_part["content"].decode("utf-8", "replace").strip()
-            try:
-                log = _run_detect_pipeline(
-                    self.state, parts.get("video"), "rim", rim=rim_spec, verify=False
-                )
-            except pipeline.PipelineError:
-                raise WebError(
-                    HTTPStatus.BAD_REQUEST,
-                    "no makes found — adjust the rim box over the hoop and try again",
-                )
-            except DetectorError as exc:
-                raise WebError(HTTPStatus.BAD_REQUEST, str(exc))
-            snapshot = self.state.snapshot()
-        snapshot["log"] = log
-        self._send_json(snapshot)
+            video_path = _validate_video_part(parts.get("video"))
+        except BaseException:
+            self.state.finish_job(error="cancelled")
+            raise
+
+        self._spawn_pipeline_worker(
+            video_path, "rim", rim=rim_spec, verify=False
+        )
+        self._send_json({"started": True})
 
     def _handle_confirm(self) -> None:
         data = self._read_json()
@@ -688,13 +761,92 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(snapshot)
 
     def _handle_assemble(self) -> None:
-        with self.state.lock:
-            out = self.state.workdir / "reel.mp4"
+        """Assemble the confirmed clips into reel.mp4 on a background worker.
+
+        There is no upload to stream, but a request body (e.g. a JSON ``{}`` or an empty
+        multipart envelope) may still arrive — drain it before returning so HTTP/1.1
+        keep-alive stays in sync. Progress is threaded from ``pipeline.assemble``.
+        """
+        self._drain_request_body()
+        self.state.start_job("assemble")
+        out = self.state.workdir / "reel.mp4"
+
+        def body() -> tuple[dict, list[str]]:
             log: list[str] = []
-            _capture(log, pipeline.assemble, self.state.workdir, out)
-            snapshot = self.state.snapshot()
-        snapshot["log"] = log
-        self._send_json(snapshot)
+            cb = lambda phase, frac: self.state.set_progress(phase, frac)
+            _capture(log, pipeline.assemble, self.state.workdir, out, progress_cb=cb)
+            return self.state.snapshot(), log
+
+        self._spawn_worker(body)
+        self._send_json({"started": True})
+
+    # -- background worker --------------------------------------------------
+    def _spawn_pipeline_worker(
+        self, video_path: Path, detector_name: str, **detect_options
+    ) -> None:
+        """Run detect→cut→players for *video_path* on a daemon thread.
+
+        The heavy ffmpeg work runs OUTSIDE any held ``state.lock`` (only ``set_progress``/
+        ``finish_job`` take the lock, briefly). On the friendly pipeline errors we reuse
+        the existing user-facing messages; everything else is reported verbatim.
+        """
+        state = self.state
+
+        def body() -> tuple[dict, list[str]]:
+            log: list[str] = []
+            cb = lambda phase, frac: state.set_progress(phase, frac)
+            _run_detect_pipeline(
+                state, video_path, detector_name, log=log, progress_cb=cb,
+                **detect_options,
+            )
+            return state.snapshot(), log
+
+        self._spawn_worker(body, autolabel=(detector_name == "rim"))
+
+    def _spawn_worker(self, body: Callable[[], tuple[dict, list[str]]],
+                      *, autolabel: bool = False) -> None:
+        """Run *body* on a daemon thread, funnelling its result/errors into the job record.
+
+        *body* returns ``(snapshot, log)`` on success; the snapshot is finished with its
+        ``log`` attached so the client renders the result from the same /api/progress
+        payload. Expected pipeline/detector errors become a friendly ``finish_job(error=)``;
+        an unexpected exception is reported as ``repr(exc)``.
+        """
+        state = self.state
+
+        def run() -> None:
+            try:
+                snapshot, log = body()
+                snapshot["log"] = log
+                state.finish_job(snapshot=snapshot)
+            except pipeline.PipelineError as exc:
+                # The rim flow's PipelineError is almost always "no candidate events" —
+                # surface the same hoop-box hint the synchronous route used to send.
+                msg = (
+                    "no makes found — adjust the rim box over the hoop and try again"
+                    if autolabel else str(exc)
+                )
+                state.finish_job(error=msg)
+            except DetectorError as exc:
+                state.finish_job(error=str(exc))
+            except players.PlayersError as exc:
+                state.finish_job(error=str(exc))
+            except Exception as exc:  # pragma: no cover - defensive
+                state.finish_job(error=repr(exc))
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _drain_request_body(self) -> None:
+        """Read and discard any request body so HTTP/1.1 keep-alive stays in sync."""
+        length = int(self.headers.get("Content-Length", 0))
+        if length > MAX_UPLOAD_BYTES:
+            raise WebError(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "upload too large")
+        remaining = length
+        while remaining > 0:
+            chunk = self.rfile.read(min(65536, remaining))
+            if not chunk:
+                break
+            remaining -= len(chunk)
 
     def _handle_reset(self) -> None:
         """Clear pipeline state. scope='results' keeps the uploaded video (re-label

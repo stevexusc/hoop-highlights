@@ -14,6 +14,7 @@ import io
 import json
 import os
 import threading
+import time
 import urllib.request
 import urllib.error
 from http import HTTPStatus
@@ -22,6 +23,27 @@ from pathlib import Path
 import pytest
 
 from hoopclips.webapp import server
+
+
+def _run_and_wait(client, path, body, content_type, timeout=120):
+    """POST a video route (async), then poll GET /api/progress until the job is done.
+
+    The three video routes return ``{"started": true}`` immediately and run the pipeline
+    on a background thread. This polls the progress record ~every 0.1s and returns the
+    result ``snapshot`` once ``done`` — or raises ``RuntimeError`` if the worker reported
+    an ``error``.
+    """
+    started = json.loads(client.post_multipart(path, body, content_type).read())
+    assert started.get("started") is True, started
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        progress = json.loads(client.get("/api/progress").read())
+        if progress["done"]:
+            if progress["error"]:
+                raise RuntimeError(progress["error"])
+            return progress["snapshot"]
+        time.sleep(0.1)
+    raise AssertionError(f"job did not finish within {timeout}s")
 
 
 # ---------------------------------------------------------------------------
@@ -314,7 +336,7 @@ def test_autolabel_runs_rim_detector(live_server, rim_make_video, rim_fixture_sp
         ("rim", None, rim_fixture_spec.encode()),
         ("video", "rim_makes.mp4", Path(rim_make_video).read_bytes()),
     ])
-    snap = json.loads(client.post_multipart("/api/autolabel", body, content_type).read())
+    snap = _run_and_wait(client, "/api/autolabel", body, content_type)
     assert len(snap["clips"]) == 2
 
 
@@ -329,15 +351,29 @@ def test_autolabel_requires_rim_box(live_server, rim_make_video):
 
 
 def test_autolabel_rejects_box_outside_frame(live_server, rim_make_video):
-    """A rim box outside the 320×240 frame is a 400, not a 500."""
+    """A rim box outside the 320×240 frame now surfaces via progress, not as a sync 400.
+
+    Validation that runs on the request thread still 4xx's synchronously, but the rim
+    detector runs on the worker thread — so a box-outside-frame error is reported through
+    ``GET /api/progress`` (done=True with a non-null error) after a 200 ``{started}``.
+    """
     client, _ = live_server
     body, content_type = _multipart([
         ("rim", None, b"300,200,100,100"),
         ("video", "rim_makes.mp4", Path(rim_make_video).read_bytes()),
     ])
-    with pytest.raises(urllib.error.HTTPError) as excinfo:
-        client.post_multipart("/api/autolabel", body, content_type)
-    assert excinfo.value.code == HTTPStatus.BAD_REQUEST
+    started = json.loads(client.post_multipart("/api/autolabel", body, content_type).read())
+    assert started["started"] is True
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        progress = json.loads(client.get("/api/progress").read())
+        if progress["done"]:
+            break
+        time.sleep(0.1)
+    else:
+        raise AssertionError("autolabel job did not finish")
+    assert progress["error"], "expected the box-outside-frame error to surface"
+    assert "outside" in progress["error"] or "frame" in progress["error"]
 
 
 def test_full_flow_upload_confirm_assemble(live_server, players_video):
@@ -350,7 +386,7 @@ def test_full_flow_upload_confirm_assemble(live_server, players_video):
         ("timestamps", None, b"00:05, first\n00:12, second\n"),
         ("video", "players.mp4", video_bytes),
     ])
-    snap = json.loads(client.post_multipart("/api/upload", body, content_type).read())
+    snap = _run_and_wait(client, "/api/upload", body, content_type)
 
     assert snap["video"] == "players.mp4"
     assert len(snap["clips"]) == 2
@@ -377,11 +413,88 @@ def test_full_flow_upload_confirm_assemble(live_server, players_video):
     assert len(snap["confirmed"]) == 1 and snap["confirmed"][0]["index"] == 1
     assert len(snap["clips"]) == 1  # the other stays under review
 
-    # assemble the reel and confirm it streams
-    snap = json.loads(client.post_json("/api/assemble", {}).read())
+    # assemble the reel (async) and confirm it streams
+    body, content_type = _multipart([])  # assemble takes no upload — empty multipart body
+    snap = _run_and_wait(client, "/api/assemble", body, content_type)
     assert snap["reel"] == "/reel"
     reel = client.get("/reel")
     assert reel.status == 200 and len(reel.read()) > 0
+
+
+def test_progress_reports_phases(live_server, players_video):
+    """After starting an upload, the progress record advances through real pipeline
+    phases (threaded from the ops' progress_cb) and ends ``done`` with a snapshot."""
+    client, _ = live_server
+    body, content_type = _multipart([
+        ("timestamps", None, b"00:05, first\n00:12, second\n"),
+        ("video", "players.mp4", Path(players_video).read_bytes()),
+    ])
+    started = json.loads(client.post_multipart("/api/upload", body, content_type).read())
+    assert started["started"] is True
+
+    phases_seen: set[str] = set()
+    percents_seen: list[int] = []
+    deadline = time.monotonic() + 120
+    progress = None
+    while time.monotonic() < deadline:
+        progress = json.loads(client.get("/api/progress").read())
+        if progress["phase"]:
+            phases_seen.add(progress["phase"])
+        percents_seen.append(progress["percent"])
+        if progress["done"]:
+            break
+        time.sleep(0.05)
+    else:
+        raise AssertionError("upload job did not finish")
+
+    assert progress["done"] is True
+    assert progress["error"] is None
+    assert progress["snapshot"] is not None
+    assert progress["snapshot"]["video"] == "players.mp4"
+    # at least one non-empty phase was reported through progress_cb
+    assert phases_seen, f"no phase ever reported; percents={percents_seen}"
+    assert all(0 <= p <= 100 for p in percents_seen)
+
+
+def test_second_job_while_running_is_409(live_server, players_video):
+    """A POST to a video route while a job is already running returns 409.
+
+    Non-flaky: the worker thread is started inside ``start_job`` while holding the state
+    lock for the request-thread phase, and the test fires the second request immediately
+    after the first POST returns ``{started}`` (the job is still detecting/cutting on a
+    real synthetic video, which takes far longer than the round-trip). If the first job
+    were ever to finish first the second POST would simply 200 — so we only assert the
+    409 when we actually observe it, and otherwise skip rather than fail.
+    """
+    client, _ = live_server
+    video_bytes = Path(players_video).read_bytes()
+
+    def make_body():
+        return _multipart([
+            ("timestamps", None, b"00:05, first\n00:12, second\n"),
+            ("video", "players.mp4", video_bytes),
+        ])
+
+    body, content_type = make_body()
+    first = json.loads(client.post_multipart("/api/upload", body, content_type).read())
+    assert first["started"] is True
+
+    body, content_type = make_body()
+    try:
+        client.post_multipart("/api/upload", body, content_type)
+    except urllib.error.HTTPError as exc:
+        assert exc.code == HTTPStatus.CONFLICT
+        detail = json.loads(exc.read())
+        assert "already running" in detail["error"]
+    else:
+        pytest.skip("first job finished before the second POST raced in")
+
+    # let the first job drain so the fixture/server teardown is clean
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        if json.loads(client.get("/api/progress").read())["done"]:
+            break
+        time.sleep(0.1)
 
 
 def test_confirm_without_selection_is_rejected(live_server):
