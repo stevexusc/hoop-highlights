@@ -425,3 +425,28 @@ $0, offline, instant (roughly matching the paid Gemini-verify pass). Ceiling ~0.
 send the ball below the rim (rattled in-and-outs, or makes by other players the human rejects).
 Benefits the web /api/autolabel flow automatically (passthrough defaults on). 163 tests (146 + 17).
 Commit d60aebd.
+
+## 2026-06-15 — Real progress bars (async jobs) + Play-all review mode
+
+Two web features Steve queued, built brainstorm→plan→subagent-driven (plan in docs/superpowers/,
+git-excluded), each task spec+quality reviewed; the concurrency task I read through myself.
+
+1. **Real-% progress on the slow ops.** `progress_cb(phase, fraction)` threaded through
+   pipeline.detect/cut/players_scan/assemble (rim scan emits per-frame, throttled; cut per-clip;
+   players per-frame; assemble parses ffmpeg `-progress`). OBSERVATIONAL — verified byte-identical
+   output with/without the cb. The three video routes (`/api/upload`, `/api/autolabel`,
+   `/api/assemble`) are now ASYNC: validate + stream the upload on the request thread, run the
+   pipeline on a daemon worker thread, return `{"started":true}`; a new `GET /api/progress` returns
+   `{running,phase,percent,done,error,snapshot}`. Single-job model (409 if busy), brief locks only,
+   heavy ffmpeg outside any held lock. Client polls every 400ms → a `<progress>` bar + phase label
+   ("Scanning rim…/Cutting clips…/Finding players…/Assembling reel…"), renders from the snapshot on
+   done. `/api/confirm` stays synchronous.
+2. **Play-all review mode.** A ▶ Play all button opens a focused overlay that autoplays each review
+   clip one at a time; `K`=keep+advance, `D`=deny+advance, `Space`=replay, `←/→`=nav, `Esc`=exit;
+   past the last clip it auto-exits. Drives the SAME `state.kept` set, so the grid + Confirm reflect
+   the marks on exit. Coexists with the labeler (M/O) and rim-box overlay (each guards its own mode).
+
+Browser smoke (Playwright): auto-label → progress polled to done (percent 100, no error) → 2 clips
+rendered → Play all → K kept clip 1 + advanced → D denied clip 2 + auto-exited → state.kept=[1],
+grid shows 1 kept outline, Confirm enabled. Suite 163 → 175 (progress plumbing) → 177 (async jobs);
+client validated via node --check + Playwright. Commits a9921bb, f675aca, 74486e0, 89aefd4.
