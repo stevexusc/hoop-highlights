@@ -26,6 +26,11 @@ def _add_detect_arguments(parser: argparse.ArgumentParser) -> None:
         "--segment-seconds", type=float, default=600.0,
         help="scan segment length in seconds for segmented detectors (default 600)",
     )
+    parser.add_argument(
+        "--no-verify", action="store_true",
+        help="skip the per-event verify pass (rim: candidates are not confirmed "
+             "by the local vision model)",
+    )
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -125,6 +130,8 @@ def _detect_options(args: argparse.Namespace) -> dict:
         options["rim"] = args.rim
     if getattr(args, "segment_seconds", None) is not None:
         options["segment_seconds"] = args.segment_seconds
+    if getattr(args, "no_verify", False):
+        options["verify"] = False
     return options
 
 
