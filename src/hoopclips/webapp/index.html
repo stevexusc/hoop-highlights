@@ -8,7 +8,7 @@
   :root {
     --bg: #fafafa; --card: #fff; --ink: #1c1c1e; --muted: #6b6b70;
     --line: #e2e2e6; --accent: #1565c0; --likely: #2e7d32; --unsure: #b26a00;
-    --unlikely: #757575; --keep: #2e7d32; --deny: #b00020;
+    --unlikely: #757575; --keep: #2e7d32; --deny: #b00020; --uncounted: #6a5acd;
   }
   * { box-sizing: border-box; }
   body {
@@ -88,6 +88,7 @@
   }
   .clip.kept { outline: 2px solid var(--keep); }
   .clip.denied { opacity: 0.5; }
+  .clip.uncounted { outline: 2px solid var(--uncounted); }
   .clip video { width: 100%; display: block; background: #000; }
   .clip .body { padding: 0.6rem 0.7rem; }
   .clip .title { font-size: 0.85rem; font-weight: 600; }
@@ -103,7 +104,9 @@
   .clip .actions button { flex: 1; padding: 0.4rem; font-size: 0.85rem; }
   .keepBtn { background: var(--keep); }
   .denyBtn { background: #f1f1f4; color: var(--deny); }
-  .clip.kept .keepBtn, .clip.denied .denyBtn { box-shadow: inset 0 0 0 2px rgba(0,0,0,.25); }
+  .uncountedBtn { background: #f1f1f4; color: var(--uncounted); }
+  .clip.kept .keepBtn, .clip.denied .denyBtn,
+  .clip.uncounted .uncountedBtn { box-shadow: inset 0 0 0 2px rgba(0,0,0,.25); }
 
   #status {
     font-size: 0.85rem; color: var(--muted); margin-top: 0.5rem; white-space: pre-wrap;
@@ -209,6 +212,7 @@
   #reviewState { font-size: 0.95rem; font-weight: 700; }
   #reviewState.keep { color: #6cdb83; }
   #reviewState.deny { color: #ff7a8a; }
+  #reviewState.uncounted { color: #b3a7ff; }
   #reviewState.unmarked { color: #c7c7cc; }
   #reviewHint { color: #b6b6bd; font-size: 0.82rem; text-align: center; }
 </style>
@@ -288,7 +292,7 @@
 
   <section id="clipsSection" class="hidden">
     <h2>3 · Confirm the clips that show your player</h2>
-    <p class="empty" id="clipsHint">Click <strong>Keep</strong> or <strong>Deny</strong> on each clip, then confirm.</p>
+    <p class="empty" id="clipsHint">Click <strong>Keep</strong>, <strong>Deny</strong>, or <strong>Not counted</strong> (a real-looking make that doesn&rsquo;t count &mdash; e.g. warmup / pre-game) on each clip, then confirm.</p>
     <p class="filterLine hidden" id="filterLine"></p>
     <div id="clips" class="clips"></div>
     <div class="row">
@@ -304,7 +308,7 @@
       <div id="reviewHeader"></div>
       <video id="reviewVideo" controls autoplay></video>
       <div id="reviewState"></div>
-      <div id="reviewHint">K keep · D deny · ␣ replay · ← prev · → next · Esc exit</div>
+      <div id="reviewHint">K keep · D deny · N not-counted · ␣ replay · ← prev · → next · Esc exit</div>
     </div>
   </div>
 
@@ -320,8 +324,10 @@ const $ = (id) => document.getElementById(id);
 // selectedPlayer is a roster {id, color} the user clicked to focus on; null = show all.
 // It is a PRESENCE-HINT filter (per-color motion share — same-colored players merge), not
 // verified attribution: it only narrows what you review, the Keep/Deny stays the filter.
+// kept / uncounted are mutually-exclusive per-clip selections in the review grid.
+// uncounted = a real-looking make that doesn't count toward the game (warmup / pre-game).
 const state = {
-  file: null, kept: new Set(), confirmedIndices: new Set(), selectedPlayer: null,
+  file: null, kept: new Set(), uncounted: new Set(), confirmedIndices: new Set(), selectedPlayer: null,
 };
 
 // module-level object URL for the labeler video (revoked on reassign)
@@ -845,7 +851,7 @@ $("processBtn").addEventListener("click", () => {
   fd.append("video", state.file);
   if (state.timestampsFile) fd.append("timestamps_file", state.timestampsFile);
   else fd.append("timestamps", $("timestamps").value);
-  state.kept.clear(); state.confirmedIndices.clear(); state.selectedPlayer = null;
+  state.kept.clear(); state.uncounted.clear(); state.confirmedIndices.clear(); state.selectedPlayer = null;
   runJob(postForm("/api/upload", fd));
 });
 
@@ -862,19 +868,21 @@ $("autoLabelBtn").addEventListener("click", () => {
   const fd = new FormData();
   fd.append("video", state.file);
   fd.append("rim", `${rimBoxVid.x},${rimBoxVid.y},${rimBoxVid.w},${rimBoxVid.h}`);
-  state.kept.clear(); state.confirmedIndices.clear(); state.selectedPlayer = null;
+  state.kept.clear(); state.uncounted.clear(); state.confirmedIndices.clear(); state.selectedPlayer = null;
   runJob(postForm("/api/autolabel", fd));
 });
 
 // ---- confirm -------------------------------------------------------------
 $("confirmBtn").addEventListener("click", async () => {
   const keep = [...state.kept].sort((a, b) => a - b).join(",");
-  if (!keep) return;
+  const uncounted = [...state.uncounted].sort((a, b) => a - b).join(",");
+  if (!keep && !uncounted) return;
   setStatus("actionStatus", "confirming…", "busy");
   try {
-    const data = await postJSON("/api/confirm", { keep });
-    keep.split(",").forEach(i => state.confirmedIndices.add(Number(i)));
+    const data = await postJSON("/api/confirm", { keep, uncounted });
+    state.kept.forEach(i => state.confirmedIndices.add(i));
     state.kept.clear();
+    state.uncounted.clear();
     render(data);
     setStatus("actionStatus", (data.log || []).join("\n"));
   } catch (err) {
@@ -895,6 +903,7 @@ async function doReset(scope) {
     const data = await postJSON("/api/reset", { scope });
     // both scopes wipe everything downstream of the video
     state.kept.clear();
+    state.uncounted.clear();
     state.confirmedIndices.clear();
     state.selectedPlayer = null;
     marks = [];
@@ -938,11 +947,12 @@ $("startOverBtn").addEventListener("click", () => {
 let lastSnapshot = null;
 let lastClips = [];
 let lastConfirmed = [];
+let lastUncounted = [];
 
 function render(data) {
   lastSnapshot = data || {};
   renderRoster(data.roster);
-  renderClips(data.clips || [], data.confirmed || []);
+  renderClips(data.clips || [], data.confirmed || [], data.uncounted || []);
   renderReel(data.reel);
 }
 
@@ -985,7 +995,7 @@ function togglePlayer(p) {
   }
   // Re-render roster (highlight) + clips (filter) from the last snapshot.
   renderRoster(lastSnapshot && lastSnapshot.roster);
-  renderClips(lastClips, lastConfirmed);
+  renderClips(lastClips, lastConfirmed, lastUncounted);
 }
 
 /** True when *clip* is associated with the selected player (presence hint). A clip with
@@ -995,11 +1005,13 @@ function clipMatchesSelected(clip) {
   return Array.isArray(clip.players) && clip.players.includes(state.selectedPlayer.id);
 }
 
-function renderClips(clips, confirmed) {
+function renderClips(clips, confirmed, uncounted) {
+  uncounted = uncounted || [];
   lastClips = clips;
   lastConfirmed = confirmed;
+  lastUncounted = uncounted;
   const sec = $("clipsSection"), container = $("clips"), filterLine = $("filterLine");
-  if (!clips.length && !confirmed.length) {
+  if (!clips.length && !confirmed.length && !uncounted.length) {
     sec.classList.add("hidden");
     filterLine.classList.add("hidden");
     $("playAllBtn").disabled = true;
@@ -1010,12 +1022,17 @@ function renderClips(clips, confirmed) {
 
   const shownReview = clips.filter(clipMatchesSelected);
   const shownConfirmed = confirmed.filter(clipMatchesSelected);
-  for (const clip of shownReview) container.appendChild(clipCard(clip, false));
-  for (const clip of shownConfirmed) container.appendChild(clipCard(clip, true));
+  const shownUncounted = uncounted.filter(clipMatchesSelected);
+  for (const clip of shownReview) container.appendChild(clipCard(clip, "review"));
+  for (const clip of shownConfirmed) container.appendChild(clipCard(clip, "confirmed"));
+  for (const clip of shownUncounted) container.appendChild(clipCard(clip, "uncounted"));
 
-  renderFilterLine(clips.length + confirmed.length, shownReview.length + shownConfirmed.length);
+  renderFilterLine(
+    clips.length + confirmed.length + uncounted.length,
+    shownReview.length + shownConfirmed.length + shownUncounted.length,
+  );
 
-  $("confirmBtn").disabled = state.kept.size === 0;
+  refreshConfirmBtn();
   $("assembleBtn").disabled = confirmed.length === 0;
   // Play-all reviews the non-confirmed (review) clips, narrowed to the current filter.
   $("playAllBtn").disabled = shownReview.length === 0;
@@ -1034,43 +1051,63 @@ function renderFilterLine(total, shown) {
   line.querySelector(".clearFilter").addEventListener("click", () => {
     state.selectedPlayer = null;
     renderRoster(lastSnapshot && lastSnapshot.roster);
-    renderClips(lastClips, lastConfirmed);
+    renderClips(lastClips, lastConfirmed, lastUncounted);
   });
 }
 
-function clipCard(clip, isConfirmed) {
+/** Confirm is enabled when at least one review clip is marked Keep or Not-counted. */
+function refreshConfirmBtn() {
+  $("confirmBtn").disabled = state.kept.size === 0 && state.uncounted.size === 0;
+}
+
+// kind: "review" (selectable) | "confirmed" (already a counted keeper) |
+//       "uncounted" (already set aside as a non-counting make).
+function clipCard(clip, kind) {
   const el = document.createElement("div");
   el.className = "clip";
-  if (isConfirmed) el.classList.add("kept");
+  if (kind === "confirmed") el.classList.add("kept");
+  else if (kind === "uncounted") el.classList.add("uncounted");
   else if (state.kept.has(clip.index)) el.classList.add("kept");
+  else if (state.uncounted.has(clip.index)) el.classList.add("uncounted");
 
   const badge = clip.verdict
     ? `<span class="badge ${clip.verdict}">${clip.verdict}${clip.score != null ? " " + clip.score.toFixed(2) : ""}</span>`
     : `<span class="badge idx">#${clip.index}</span>`;
 
-  const actions = isConfirmed
-    ? `<div class="actions"><span class="badge" style="background:var(--accent)">confirmed</span></div>`
-    : `<div class="actions">
+  let actions;
+  if (kind === "confirmed") {
+    actions = `<div class="actions"><span class="badge" style="background:var(--accent)">confirmed</span></div>`;
+  } else if (kind === "uncounted") {
+    actions = `<div class="actions"><span class="badge" style="background:var(--uncounted)">not counted</span></div>`;
+  } else {
+    actions = `<div class="actions">
          <button class="keepBtn" data-keep="${clip.index}">Keep</button>
          <button class="denyBtn" data-deny="${clip.index}">Deny</button>
+         <button class="uncountedBtn" data-uncounted="${clip.index}" title="A real-looking make that doesn't count toward the game (warmup / pre-game)">Not counted</button>
        </div>`;
+  }
 
   el.innerHTML =
     `<video src="${clip.src}" controls preload="metadata"></video>` +
     `<div class="body"><div class="title">${badge}${clip.name}</div>${actions}</div>`;
 
-  if (!isConfirmed) {
-    el.querySelector(".keepBtn").addEventListener("click", () => toggleKeep(clip.index, el, true));
-    el.querySelector(".denyBtn").addEventListener("click", () => toggleKeep(clip.index, el, false));
+  if (kind === "review") {
+    el.querySelector(".keepBtn").addEventListener("click", () => markClip(clip.index, el, "keep"));
+    el.querySelector(".denyBtn").addEventListener("click", () => markClip(clip.index, el, "deny"));
+    el.querySelector(".uncountedBtn").addEventListener("click", () => markClip(clip.index, el, "uncounted"));
   }
   return el;
 }
 
-function toggleKeep(index, el, keep) {
-  el.classList.remove("kept", "denied");
-  if (keep) { state.kept.add(index); el.classList.add("kept"); }
-  else { state.kept.delete(index); el.classList.add("denied"); }
-  $("confirmBtn").disabled = state.kept.size === 0;
+/** Set a review clip to exactly one of keep / deny / uncounted (mutually exclusive). */
+function markClip(index, el, choice) {
+  el.classList.remove("kept", "denied", "uncounted");
+  state.kept.delete(index);
+  state.uncounted.delete(index);
+  if (choice === "keep") { state.kept.add(index); el.classList.add("kept"); }
+  else if (choice === "uncounted") { state.uncounted.add(index); el.classList.add("uncounted"); }
+  else { el.classList.add("denied"); }  // deny = neither set; left in review
+  refreshConfirmBtn();
 }
 
 function renderReel(reel) {
@@ -1096,10 +1133,12 @@ function renderReviewClip() {
   vid.currentTime = 0;
   vid.play().catch(() => {});  // autoplay may be blocked; ignore
   $("reviewHeader").textContent =
-    `Clip ${reviewIdx + 1} / ${reviewClips.length} — kept: ${state.kept.size}`;
+    `Clip ${reviewIdx + 1} / ${reviewClips.length} — kept: ${state.kept.size} · not counted: ${state.uncounted.size}`;
   const stateEl = $("reviewState");
   if (state.kept.has(clip.index)) {
     stateEl.textContent = "✓ kept"; stateEl.className = "keep";
+  } else if (state.uncounted.has(clip.index)) {
+    stateEl.textContent = "⊘ not counted"; stateEl.className = "uncounted";
   } else {
     stateEl.textContent = "· not kept"; stateEl.className = "unmarked";
   }
@@ -1129,10 +1168,10 @@ function exitReview() {
   vid.removeAttribute("src");
   vid.load();
   $("reviewMode").classList.add("hidden");
-  // Re-render the grid so kept/denied marks show, and refresh Confirm state.
+  // Re-render the grid so kept/denied/uncounted marks show, and refresh Confirm state.
   if (lastSnapshot) render(lastSnapshot);
-  else renderClips(lastClips, lastConfirmed);
-  $("confirmBtn").disabled = state.kept.size === 0;
+  else renderClips(lastClips, lastConfirmed, lastUncounted);
+  refreshConfirmBtn();
 }
 
 $("playAllBtn").addEventListener("click", openReview);
@@ -1147,11 +1186,15 @@ document.addEventListener("keydown", (e) => {
   const key = e.key.toLowerCase();
   if (key === "k") {
     e.preventDefault();
-    if (clip) state.kept.add(clip.index);
+    if (clip) { state.kept.add(clip.index); state.uncounted.delete(clip.index); }
+    reviewGo(reviewIdx + 1);
+  } else if (key === "n") {
+    e.preventDefault();
+    if (clip) { state.uncounted.add(clip.index); state.kept.delete(clip.index); }
     reviewGo(reviewIdx + 1);
   } else if (key === "d") {
     e.preventDefault();
-    if (clip) state.kept.delete(clip.index);
+    if (clip) { state.kept.delete(clip.index); state.uncounted.delete(clip.index); }
     reviewGo(reviewIdx + 1);
   } else if (e.key === " " || e.key === "Spacebar") {
     e.preventDefault();  // don't scroll the page

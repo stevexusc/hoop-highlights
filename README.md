@@ -18,7 +18,11 @@ game.mp4 ──detect──▶ candidates.json ──cut──▶ review/*.mp4 �
 
 Confirming a game also writes the human's keep/reject decisions — a labeled `manifest.jsonl`
 plus crop frames — into a central `dataset/` (opt out with `hoopclips confirm --no-dataset`).
-That corpus feeds the planned local visual detector; see `docs/ARCHITECTURE.md`.
+Each row carries `label` (`make`/`non_make`) and `counted` (does it count toward the game?):
+kept clips → `make`+`counted:true`, `--uncounted` clips → `make`+`counted:false` (pre-game /
+warmup baskets — a real make for the visual detector, but excluded from the game score), and
+the clips left under review → `non_make`. That corpus feeds the planned local visual
+detector; see `docs/ARCHITECTURE.md`.
 
 ## Install
 
@@ -80,6 +84,10 @@ hoopclips rank --video game.mp4 --workdir out/       # → likely/unsure/unlikel
 hoopclips review --workdir out/                      # → out/review.html
 hoopclips confirm --workdir out/ --keep 1,3-5,7      # indices, ranges, or 'all'
 #   ...or just drag keeper files to out/confirmed/
+#   Set aside a real-looking make that doesn't count toward the game (warmup / pre-game):
+hoopclips confirm --workdir out/ --keep 1,3 --uncounted 5   # 5 → out/uncounted/ (out of the
+#   reel; captured as a positive make with counted:false so the make signal isn't lost and the
+#   visual detector is NOT taught that a genuine ball-through-hoop is a non_make)
 
 # 4. Assemble the reel (chronological order)
 hoopclips assemble --workdir out/ --out reel.mp4
@@ -110,7 +118,7 @@ hoopclips run --video game.mp4 --detector manual --timestamps makes.csv --workdi
 ## Web UI (graphical, local)
 
 A single-page local app over the same pipeline — drag a video in, paste the made-basket
-times, watch the clips, click Keep/Deny, assemble the reel. No build step and no
+times, watch the clips, click Keep / Deny / Not counted, assemble the reel. No build step and no
 third-party runtime: it's the stdlib `http.server` serving one HTML page (the natural
 evolution of `review.html`), and it drives the very same `detect → cut → players →
 confirm → assemble` library functions.
@@ -125,9 +133,12 @@ What it does: drop a local video file (mp4/mov/webm) and paste the made-basket t
 (one per line, seconds or `mm:ss`, optional `,note`) — or drop a CSV/JSON onto the box.
 The backend runs detect + cut + players, then the page shows the moving-color roster
 thumbnails and every cut clip as an inline `<video>` card. Keep the clips that show your
-player, hit **Confirm kept clips** (dataset capture fires automatically, as with the CLI),
-then **Assemble reel** to concat them and play the result inline. Single user, localhost
-only.
+player; if a clip is a real-looking make that doesn't count toward the game (a warmup /
+pre-game shot), mark it **Not counted** instead — it's kept out of the reel and recorded as
+a positive make with `counted:false` (so it never poisons the dataset as a `non_make`). Hit
+**Confirm kept clips** (dataset capture fires automatically, as with the CLI), then
+**Assemble reel** to concat the kept clips and play the result inline. Single user,
+localhost only.
 
 ### Label a game in the browser
 

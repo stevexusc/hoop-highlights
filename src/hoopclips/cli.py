@@ -71,8 +71,13 @@ def _build_parser() -> argparse.ArgumentParser:
 
     confirm = sub.add_parser("confirm", help="move keeper clips to <workdir>/confirmed/")
     confirm.add_argument("--workdir", required=True, type=Path)
-    confirm.add_argument("--keep", required=True,
-                         help="clip indices, ranges, or 'all' — e.g. 1,3-5,7 or all")
+    confirm.add_argument("--keep", default="",
+                         help="counted-keeper clip indices, ranges, or 'all' — e.g. "
+                              "1,3-5,7 or all (these become the reel + counted makes)")
+    confirm.add_argument("--uncounted", default="",
+                         help="indices/ranges of real-looking makes that DON'T count "
+                              "(pre-game/warmup); moved to <workdir>/uncounted/ — kept out "
+                              "of the reel and captured as make+counted:false, never non_make")
     confirm.add_argument("--no-dataset", action="store_true",
                          help="skip automatic dataset capture after confirming")
     confirm.add_argument("--dataset", type=Path, default=None,
@@ -208,8 +213,14 @@ def main(argv: list[str] | None = None) -> int:
                                          pipeline.candidates_source(args.workdir))
             pipeline.cut(args.video, args.workdir, pre=pre, post=post)
         elif args.command == "confirm":
+            if not args.keep.strip() and not args.uncounted.strip():
+                raise pipeline.PipelineError(
+                    "nothing to confirm — pass --keep (counted makes) and/or "
+                    "--uncounted (pre-game/warmup makes)"
+                )
             pipeline.confirm(
                 args.workdir, args.keep,
+                uncounted_spec=args.uncounted,
                 capture_dataset=not args.no_dataset,
                 dataset_root=args.dataset,
                 venue=args.venue,

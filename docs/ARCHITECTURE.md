@@ -47,13 +47,17 @@ src/hoopclips/
 ├── clip_players.json    # associate output: per-clip color→share map + presence players + any exact attributed player
 ├── review.html          # review output: every clip + verdict badge on one local page
 ├── review/              # cut output: clip_001_t12.0.mp4 ... (all candidates)
-└── confirmed/           # human-selected keepers (moved here by `confirm` or by hand)
+├── confirmed/           # human-selected keepers (moved here by `confirm` or by hand)
+└── uncounted/           # real-looking makes that don't count (pre-game/warmup) — out of the reel
 ```
 
 The confirm step is intentionally a **file-move convention**: a human can review clips in
 Finder/QuickLook and drag keepers to `confirmed/`, or use `hoopclips confirm --keep 1,3-5,7`
-(indices, ranges, or `all`). `hoopclips status` reads the same workdir state and reports
-progress plus the suggested next command.
+(indices, ranges, or `all`). A clip that is a real-looking make but doesn't count toward the
+game (a warmup / pre-game shot) goes to `uncounted/` via `--uncounted 5` (it stays out of the
+reel and is captured as `make`+`counted:false`, never `non_make` — see Dataset capture).
+`hoopclips status` reads the same workdir state and reports progress (including any uncounted
+clips) plus the suggested next command.
 No UI to build or maintain; the filesystem is the UI. (Research: candidate volume is ~25–70
 clips/game → minutes of review.)
 
@@ -191,10 +195,16 @@ state: regenerate any time, `confirm` still moves files, drag-to-`confirmed/` st
 serves one HTML page that drives the existing pipeline functions over JSON/multipart HTTP.
 Single user, localhost only; no build step, no third-party runtime.
 
-Routes: `GET /` (index page), `GET /api/state` (JSON snapshot), `POST /api/upload`
-(multipart video + timestamps → detect + cut + players → snapshot), `POST /api/confirm`
-(`{"keep":"1,3-5"}`), `POST /api/assemble` (→ reel.mp4), `GET /media/<rel>` (clips +
-thumbnails, HTTP range support for `<video>` seeking), `GET /reel`.
+Routes: `GET /` (index page), `GET /api/state` (JSON snapshot, incl. the `uncounted` bucket),
+`POST /api/upload` (multipart video + timestamps → detect + cut + players → snapshot),
+`POST /api/confirm` (`{"keep":"1,3-5","uncounted":"2"}` — `keep`→`confirmed/`,
+`uncounted`→`uncounted/`; at least one must be non-empty), `POST /api/assemble` (→ reel.mp4),
+`GET /media/<rel>` (clips + thumbnails, HTTP range support for `<video>` seeking), `GET /reel`.
+
+In the review grid each clip offers **Keep / Deny / Not counted** (mutually exclusive); the
+Play-all overlay mirrors them with `K` / `D` / `N`. "Not counted" routes the clip to the
+`uncounted/` bucket — a real-looking make that doesn't count toward the game (warmup /
+pre-game) — kept out of the reel and captured as `make`+`counted:false` (see Dataset capture).
 
 ### Client-side labeler
 
@@ -243,18 +253,40 @@ browser rather than sourcing them from a scorebook app.
 `confirm` also persists the human's keep/reject decisions as training data for the future
 visual classifier (see PLAN.md "Long-term vision"). For each decided clip it appends a row to a
 central `dataset/manifest.jsonl` — one JSON object per labeled event: `game_id`, the
-source-video identity, `event_index`, `t`, `label` (`make` for kept clips, `non_make` for those
-left in `review/`), detector + confidence + note, the crop `frames`, optional `venue`,
-`captured_at` — and writes a few downscaled crop frames per event under
-`dataset/<game_id>/<clip>/fNN.png`, extracted from the already-cut clip MP4s at the event
-offset read from `clips.json` (Approach A — no need to re-open the original video).
+source-video identity, `event_index`, `t`, `label`, `counted` (see below), detector +
+confidence + note, the crop `frames`, optional `venue`, `captured_at` — and writes a few
+downscaled crop frames per event under `dataset/<game_id>/<clip>/fNN.png`, extracted from the
+already-cut clip MP4s at the event offset read from `clips.json` (Approach A — no need to
+re-open the original video).
+
+**Three buckets, two label dimensions.** Each row carries `label` (`make`/`non_make`) and
+`counted` (boolean: does it count toward the game score?):
+
+| Bucket (workdir dir) | how it gets there | `label` | `counted` |
+|----------------------|-------------------|---------|-----------|
+| `confirmed/` | `--keep` / Keep | `make` | `true` |
+| `uncounted/` | `--uncounted` / "Not counted" | `make` | `false` |
+| `review/` (left over) | implicit deny | `non_make` | `false` |
+
+The `uncounted/` bucket exists for the **pre-game-make trap**: a warmup / pre-game shot is
+*visually* a real ball-through-hoop. If it were routed like a deny (left in `review/`) it would
+be captured as a `non_make` and teach the visual make-detector that a genuine make is NOT a
+make — poisoning the data. So `--uncounted` moves the clip to its own `uncounted/` dir *before*
+capture runs, and it is recorded as a positive `make` with `counted: false`. This preserves the
+make signal honestly (the ball did go in) while any game-scoring/counting consumer filters on
+`counted`. An uncounted clip is **never** labelled `non_make`. It is also excluded from the reel
+(`assemble` reads `confirmed/` only). This mirrors the "presence hint, not attribution" honesty
+framing used elsewhere: capture what the pixels show, flag the semantic caveat separately.
+`capture()` returns `{"make", "non_make", "uncounted"}` where `uncounted` is the subset of
+`make` rows with `counted: false`.
 
 - **Automatic but opt-out**: runs at the end of `confirm`; skip with `--no-dataset`. The dir
   resolves to `$HOOPCLIPS_DATASET` else `dataset/` (gitignored), overridable with `--dataset`.
 - **Best-effort**: a frame-extraction failure logs a warning and never fails `confirm`.
 - **Idempotent upsert** keyed by `(video size, mtime, event_index)` — or `(game_id, index)` when
   no video identity is recorded: re-running `confirm` corrects rows instead of duplicating, so
-  the manifest always reflects the final keep/reject state.
+  the manifest always reflects the final keep/uncounted/reject state (moving a clip between the
+  three buckets and re-confirming flips its `label`/`counted` in place).
 - **Local only** — nothing is uploaded; retaining youth-footage crops is a deliberate local act.
 
 ## ffmpeg strategy (research §C1, verified patterns)
@@ -309,3 +341,4 @@ codes — keeps the library usable programmatically.
 | **labels.csv as ground-truth artifact (2026-06-14)** | The labeler's export and the server's persist write identical CSV; one artifact covers export, re-import, and future training input |
 | **No JS test runner (2026-06-14)** | The labeler JS is browser-verified only; the server-side `labels.csv` persist (the only labeler-to-server contract) has a pytest test. Adding a headless JS suite is a documented follow-on. |
 | **Clip→player association = hint + exact, never overstated (2026-06-14)** | Per-player reels need a clip→player record. Two sources kept distinct: CV presence (every roster color's motion share ≥ threshold — a hint, same-colored players merge) and an exact label carried on the event (`CandidateEvent.player`, the scorekeeper-sync path — reliable). `associate` writes `clip_players.json`; `assemble --player` filters confirmed clips on it. Default (no `--player`) is unchanged |
+| **"Not counted" = third confirm bucket, captured make+counted:false (2026-06-15)** | A pre-game/warmup shot is *visually* a real make, so routing it like a deny (left in `review/`) would capture it as `non_make` and poison the visual make-detector. Instead `--uncounted` / the UI's "Not counted" moves it to its own `uncounted/` dir before capture and records it as a positive `make` with `counted: false` — preserves the make signal honestly while game-scoring consumers filter on `counted`. Excluded from the reel; never labelled `non_make` |
