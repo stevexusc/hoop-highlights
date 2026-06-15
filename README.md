@@ -153,6 +153,35 @@ confine detection to a slice of a long game.
 hoopclips detect --video game.mp4 --detector manual --timestamps makes.csv --workdir out/ --start 12:00 --end 24:00
 ```
 
+## Housekeeping (free disk, keep the data that matters)
+
+A finished run leaves gigabytes of **regenerable** media in the workdir — the cut clips
+(`review/`, `confirmed/`), the assembled `reel.mp4`, the merged phone-split `merged.mp4`,
+roster thumbnails, the scan `cache/`, any `proxy.mp4` / `*.part`. All of it rebuilds from
+the source video plus your timestamps, so `clean` deletes it to reclaim space. It **never**
+touches the small, precious corpus that improves future runs: the central `dataset/`
+(`manifest.jsonl` + labeled crop frames), any `labels.csv` ground truth, and
+`benchmarks/results/`.
+
+```bash
+# dry run by DEFAULT — reports per-category bytes, deletes nothing
+hoopclips clean --workdir out/
+
+# actually delete the regenerable media (clips/reel/merged/cache/proxy/.part)
+hoopclips clean --workdir out/ --delete
+
+# ALSO remove the uploaded source video(s) — IRREVERSIBLE, opt-in (frees the most)
+hoopclips clean --workdir out/ --delete --videos
+
+# sweep every workdir under a parent dir
+hoopclips clean --workdir games/ --all-workdirs --delete
+```
+
+`clean` defaults to a dry run because it removes large user data; pass `--delete` to commit.
+It is idempotent (a second run frees nothing) and hard-refuses to remove anything named
+`dataset`. This is the disk-level, cross-workdir counterpart to the web UI's reset button
+(which clears a single workdir and likewise never touches `dataset/`).
+
 ## Player pick & per-player reels (research-honest)
 
 Automatic "who scored" attribution is unsolved (research SOTA ≈ 4.6 %), so the machine does
