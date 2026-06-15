@@ -1,11 +1,32 @@
+# === Python ===
 .venv/
+venv/
 __pycache__/
 *.pyc
+*.pyo
 *.egg-info/
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# === Generated outputs (reels, datasets, caches) ===
 out/
 dataset/
-*.mp4
-!fixtures/**/*.mp4
-.DS_Store
 demo/*_out/
+demo/out/
+
+# === Media — large; keep test fixtures ===
+*.mp4
+*.mov
+*.avi
+*.mkv
+!fixtures/**/*.mp4
+!**/fixtures/**/*.mp4
+
+# === OS / editor / logs ===
+.DS_Store
+.idea/
+.vscode/
+*.log
