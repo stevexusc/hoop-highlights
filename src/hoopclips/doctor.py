@@ -12,11 +12,13 @@ cryptic mid-encode ffmpeg crash.
 """
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
 
 from hoopclips import ffmpeg
+from hoopclips.detectors import local_vlm
 
 # doctor fails below this: a real game video needs a few GB of working room
 MIN_DOCTOR_FREE_BYTES = 2 * 1024**3
@@ -76,8 +78,37 @@ def _binary_report(name: str, resolver) -> tuple[bool, str]:
     return True, f"version {version} at {binary}"
 
 
+def _optional_reports() -> list[tuple[str, bool, str]]:
+    """(name, present, one-line detail) for OPTIONAL deps that unlock extra detectors.
+
+    These never affect the exit code — they only tell the user which extra capabilities
+    are wired up right now. Absent is a normal, fully-supported state (the manual + rim
+    detectors run with nothing but ffmpeg).
+    """
+    if local_vlm.probe():
+        vlm = (True, f"runtime listening at {local_vlm.base_url()} "
+                     f"(model {local_vlm.model_name()}) — rim verify pass enabled")
+    else:
+        vlm = (False, f"no local runtime at {local_vlm.base_url()} — the rim detector's "
+                      f"offline verify pass is skipped (install Ollama + a vision model, "
+                      f"or set HOOPCLIPS_OLLAMA_URL)")
+
+    if os.environ.get("GEMINI_API_KEY"):
+        gem = (True, "GEMINI_API_KEY set — the gemini detector/verify can run "
+                     "(use a PAID-tier key for youth footage)")
+    else:
+        gem = (False, "GEMINI_API_KEY not set — the cloud gemini detector/verify is "
+                      "unavailable (offline alternatives: manual or rim detector)")
+
+    return [("ollama-vlm", *vlm), ("gemini-key", *gem)]
+
+
 def run(workdir: Path | None = None) -> int:
-    """Read-only environment report. Returns the CLI exit code: 0 healthy, 2 otherwise."""
+    """Read-only environment report. Returns the CLI exit code: 0 healthy, 2 otherwise.
+
+    Required checks (ffmpeg/ffprobe/disk) gate the exit code. Optional deps (a local
+    Ollama VLM, GEMINI_API_KEY) are reported for visibility only — never fail the run.
+    """
     target = Path(workdir) if workdir is not None else Path.cwd()
     checks: list[tuple[str, bool, str]] = [
         ("ffmpeg", *_binary_report("ffmpeg", ffmpeg.ffmpeg_path)),
@@ -96,6 +127,11 @@ def run(workdir: Path | None = None) -> int:
     failed = [name for name, ok, _ in checks if not ok]
     for name, ok, detail in checks:
         print(f"  {'ok  ' if ok else 'FAIL'}  {name:<8} {detail}")
+
+    print("optional (extra detectors — never required):")
+    for name, present, detail in _optional_reports():
+        print(f"  {'on  ' if present else 'off '}  {name:<10} {detail}")
+
     if failed:
         print(f"{len(failed)} check(s) failed ({', '.join(failed)}) — fix the FAIL line(s) "
               f"above, then re-run 'hoopclips doctor'")

@@ -12,6 +12,13 @@ Feature: Doctor env report and disk-space preflight
     And the output mentions "disk"
     And the output mentions "ready"
 
+  Scenario: Doctor reports optional detectors as a non-fatal section
+    Given no GEMINI_API_KEY in the environment
+    When I run doctor
+    Then the output mentions "optional"
+    And the output mentions "gemini-key"
+    And the output mentions "GEMINI_API_KEY not set"
+
   Scenario: Doctor explains how to install a missing ffmpeg
     Given ffmpeg is not available
     When I run doctor

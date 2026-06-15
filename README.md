@@ -22,11 +22,30 @@ That corpus feeds the planned local visual detector; see `docs/ARCHITECTURE.md`.
 
 ## Install
 
+One command bootstraps everything and launches the web UI — it creates the `.venv`,
+editable-installs the package, runs the `hoopclips doctor` dependency check (ffmpeg +
+free disk; it also reports the optional Ollama VLM / `GEMINI_API_KEY` detectors), then
+serves:
+
+```bash
+./run.sh                 # → http://127.0.0.1:8765/ ; re-running just (re)starts the server
+./run.sh game1 --port 9000 --no-browser   # serve ./game1; flags pass through to `hoopclips serve`
+make serve               # same thing; `make setup` bootstraps without serving
+```
+
+`run.sh` is idempotent — the first run installs, later runs skip straight to the dependency
+check + launch. If ffmpeg is missing it stops with the install hint (`brew install ffmpeg`).
+
+<details><summary>Manual install (equivalent steps)</summary>
+
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
 pip install -e . && pip install -r requirements.txt   # runtime is stdlib-only; reqs are test deps
 # ffmpeg required: brew install ffmpeg
+hoopclips doctor                                       # verify the setup
 ```
+
+</details>
 
 ## Usage
 
@@ -97,7 +116,8 @@ evolution of `review.html`), and it drives the very same `detect → cut → pla
 confirm → assemble` library functions.
 
 ```bash
-hoopclips serve --workdir out/            # opens http://127.0.0.1:8765/ in your browser
+./run.sh                                  # bootstrap (if needed) + dependency check, then serve ./out
+hoopclips serve --workdir out/            # already installed? opens http://127.0.0.1:8765/ in your browser
 hoopclips serve --workdir out/ --port 9000 --no-browser
 ```
 
@@ -243,7 +263,7 @@ documented extension points — see `docs/ARCHITECTURE.md`.
 
 ```bash
 source .venv/bin/activate
-pytest                     # BDD suite — features/ holds the .feature specs
+pytest                     # BDD suite — features/ holds the .feature specs (or: make test)
 python benchmarks/run.py   # accuracy + timing benchmark; appends to benchmarks/RESULTS.md
 ```
 
