@@ -69,6 +69,7 @@ def capture(
     frames: int = DEFAULT_FRAMES,
     width: int = DEFAULT_WIDTH,
     venue: str | None = None,
+    shooters: dict[int, str] | None = None,
 ) -> dict[str, int]:
     """Capture labeled frame crops from a confirmed workdir and upsert into the manifest.
 
@@ -190,7 +191,9 @@ def capture(
             "detector": event.source,
             "detector_confidence": event.confidence,
             "detector_note": event.note,
-            "player": event.player or None,  # exact attribution if the input carried one
+            # Exact attribution: a per-clip shooter label set in the web Play-all review UI
+            # wins; otherwise the event's own player (manual-detector player column), else None.
+            "player": (shooters.get(clip_index) if shooters else None) or event.player or None,
             "frames": frame_paths,
             "venue": resolved_venue,
             "captured_at": datetime.now(timezone.utc).isoformat(),

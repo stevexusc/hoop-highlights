@@ -212,6 +212,7 @@ def confirm(
     capture_dataset: bool = True,
     dataset_root: Path | None = None,
     venue: str | None = None,
+    shooters: dict[int, str] | None = None,
 ) -> list[Path]:
     """Route reviewed clips: ``keep`` → ``confirmed/`` (counted makes), ``uncounted`` →
     ``uncounted/`` (real-looking makes that don't count toward the game — e.g. warmup /
@@ -271,7 +272,8 @@ def confirm(
         print(f"set aside {len(uncounted_moved)} uncounted clip(s) → {workdir / 'uncounted'}")
     if capture_dataset:
         try:
-            counts = dataset.capture(workdir, dataset_root=dataset_root, venue=venue)
+            counts = dataset.capture(workdir, dataset_root=dataset_root, venue=venue,
+                                     shooters=shooters)
             root = dataset_root if dataset_root is not None else dataset.dataset_dir()
             print(
                 f"dataset: +{counts['make']} make "

@@ -214,6 +214,8 @@
   #reviewState.deny { color: #ff7a8a; }
   #reviewState.uncounted { color: #b3a7ff; }
   #reviewState.unmarked { color: #c7c7cc; }
+  #reviewShooter { font-size: 0.95rem; color: #c7c7cc; margin-top: 0.35rem; }
+  #shooterInput { width: 3.5rem; text-align: center; font-size: 1rem; padding: 0.15rem 0.3rem; margin-left: 0.25rem; }
   #reviewHint { color: #b6b6bd; font-size: 0.82rem; text-align: center; }
 </style>
 </head>
@@ -308,7 +310,8 @@
       <div id="reviewHeader"></div>
       <video id="reviewVideo" controls autoplay></video>
       <div id="reviewState"></div>
-      <div id="reviewHint">K keep · D deny · N not-counted · ␣ replay · ← prev · → next · Esc exit</div>
+      <div id="reviewShooter">shooter # <input id="shooterInput" type="text" inputmode="numeric" maxlength="3" placeholder="jersey" autocomplete="off"></div>
+      <div id="reviewHint">K keep · D deny · N not-counted · type # = shooter · ␣ replay · ← prev · → next · Esc exit</div>
     </div>
   </div>
 
@@ -328,6 +331,7 @@ const $ = (id) => document.getElementById(id);
 // uncounted = a real-looking make that doesn't count toward the game (warmup / pre-game).
 const state = {
   file: null, kept: new Set(), uncounted: new Set(), confirmedIndices: new Set(), selectedPlayer: null,
+  shooter: new Map(),   // clip.index → shooter jersey/label, set in Play-all review mode
 };
 
 // module-level object URL for the labeler video (revoked on reassign)
@@ -920,7 +924,7 @@ $("processBtn").addEventListener("click", () => {
   fd.append("video", state.file);
   if (state.timestampsFile) fd.append("timestamps_file", state.timestampsFile);
   else fd.append("timestamps", $("timestamps").value);
-  state.kept.clear(); state.uncounted.clear(); state.confirmedIndices.clear(); state.selectedPlayer = null;
+  state.kept.clear(); state.uncounted.clear(); state.confirmedIndices.clear(); state.selectedPlayer = null; state.shooter.clear();
   runJob(postForm("/api/upload", fd));
 });
 
@@ -937,7 +941,7 @@ $("autoLabelBtn").addEventListener("click", () => {
   const fd = new FormData();
   fd.append("video", state.file);
   fd.append("rim", `${rimBoxVid.x},${rimBoxVid.y},${rimBoxVid.w},${rimBoxVid.h}`);
-  state.kept.clear(); state.uncounted.clear(); state.confirmedIndices.clear(); state.selectedPlayer = null;
+  state.kept.clear(); state.uncounted.clear(); state.confirmedIndices.clear(); state.selectedPlayer = null; state.shooter.clear();
   runJob(postForm("/api/autolabel", fd));
 });
 
@@ -946,12 +950,17 @@ $("confirmBtn").addEventListener("click", async () => {
   const keep = [...state.kept].sort((a, b) => a - b).join(",");
   const uncounted = [...state.uncounted].sort((a, b) => a - b).join(",");
   if (!keep && !uncounted) return;
+  // Per-clip shooter labels (jersey #) → manifest `player` ground truth on the server.
+  const shooters = Object.fromEntries(
+    [...state.shooter].filter(([, v]) => v && String(v).trim())
+  );
   setStatus("actionStatus", "confirming…", "busy");
   try {
-    const data = await postJSON("/api/confirm", { keep, uncounted });
+    const data = await postJSON("/api/confirm", { keep, uncounted, shooters });
     state.kept.forEach(i => state.confirmedIndices.add(i));
     state.kept.clear();
     state.uncounted.clear();
+    state.shooter.clear();
     render(data);
     setStatus("actionStatus", (data.log || []).join("\n"));
   } catch (err) {
@@ -1194,6 +1203,19 @@ let reviewIdx = 0;
 function reviewOpen() { return !$("reviewMode").classList.contains("hidden"); }
 
 /** Update the header, keep/deny state line, and load the current clip's video. */
+function updateReviewStateLine(clip) {
+  const stateEl = $("reviewState");
+  const who = state.shooter.get(clip.index);
+  const tag = who ? `  ·  shooter #${who}` : "";
+  if (state.kept.has(clip.index)) {
+    stateEl.textContent = "✓ kept" + tag; stateEl.className = "keep";
+  } else if (state.uncounted.has(clip.index)) {
+    stateEl.textContent = "⊘ not counted" + tag; stateEl.className = "uncounted";
+  } else {
+    stateEl.textContent = "· not kept" + tag; stateEl.className = "unmarked";
+  }
+}
+
 function renderReviewClip() {
   const clip = reviewClips[reviewIdx];
   if (!clip) return;
@@ -1203,14 +1225,8 @@ function renderReviewClip() {
   vid.play().catch(() => {});  // autoplay may be blocked; ignore
   $("reviewHeader").textContent =
     `Clip ${reviewIdx + 1} / ${reviewClips.length} — kept: ${state.kept.size} · not counted: ${state.uncounted.size}`;
-  const stateEl = $("reviewState");
-  if (state.kept.has(clip.index)) {
-    stateEl.textContent = "✓ kept"; stateEl.className = "keep";
-  } else if (state.uncounted.has(clip.index)) {
-    stateEl.textContent = "⊘ not counted"; stateEl.className = "uncounted";
-  } else {
-    stateEl.textContent = "· not kept"; stateEl.className = "unmarked";
-  }
+  $("shooterInput").value = state.shooter.get(clip.index) || "";
+  updateReviewStateLine(clip);
 }
 
 function openReview() {
@@ -1244,6 +1260,16 @@ function exitReview() {
 }
 
 $("playAllBtn").addEventListener("click", openReview);
+
+// Tag the current review clip's shooter (jersey number). The global review keydown handler
+// ignores keys while a text input has focus, so typing here won't trigger K/D/N.
+$("shooterInput").addEventListener("input", (e) => {
+  const clip = reviewClips[reviewIdx];
+  if (!clip) return;
+  const v = e.target.value.trim();
+  if (v) state.shooter.set(clip.index, v); else state.shooter.delete(clip.index);
+  updateReviewStateLine(clip);
+});
 
 // Keydown active ONLY while #reviewMode is open and focus is not in a text field.
 document.addEventListener("keydown", (e) => {

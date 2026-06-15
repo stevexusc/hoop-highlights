@@ -14,9 +14,10 @@ POST /api/upload       multipart: ``video`` file (+ optional ``timestamps`` text
                        state
 POST /api/autolabel    multipart: ``video`` file + ``rim`` ``x,y,w,h`` box → rim detector
                        (no verify pass) detect + cut + players + associate, returns state
-POST /api/confirm      JSON ``{"keep": "1,3-5", "uncounted": "2"}`` → pipeline.confirm;
-                       ``keep`` → confirmed/, ``uncounted`` → uncounted/ (pre-game/warmup
-                       makes), returns state
+POST /api/confirm      JSON ``{"keep": "1,3-5", "uncounted": "2", "shooters": {"3": "5"}}``
+                       → pipeline.confirm; ``keep`` → confirmed/, ``uncounted`` → uncounted/
+                       (pre-game/warmup makes), ``shooters`` {clip_index: jersey} → the
+                       manifest ``player`` field (who-shot ground truth); returns state
 POST /api/assemble     → pipeline.assemble → ``reel.mp4``, returns ``{"reel": ...}``
 POST /api/reset        JSON ``{"scope": "results"|"full"}`` → clear workdir; ``full`` also
                        removes the uploaded video. Returns the (now-empty) state snapshot.
@@ -854,10 +855,24 @@ class Handler(BaseHTTPRequestHandler):
         uncounted = str(data.get("uncounted", "")).strip()
         if not keep and not uncounted:
             raise WebError(HTTPStatus.BAD_REQUEST, "no clips selected to confirm")
+        # Optional per-clip shooter labels {clip_index: jersey/player}, set in Play-all
+        # review mode. They become the manifest `player` field (ground-truth attribution
+        # for who shot the ball). Non-integer keys / blank values are ignored defensively.
+        shooters: dict[int, str] = {}
+        raw = data.get("shooters")
+        if isinstance(raw, dict):
+            for k, v in raw.items():
+                label = str(v).strip()
+                if not label:
+                    continue
+                try:
+                    shooters[int(k)] = label
+                except (TypeError, ValueError):
+                    continue
         with self.state.lock:
             log: list[str] = []
             _capture(log, pipeline.confirm, self.state.workdir, keep,
-                     uncounted_spec=uncounted)
+                     uncounted_spec=uncounted, shooters=shooters or None)
             snapshot = self.state.snapshot()
         snapshot["log"] = log
         self._send_json(snapshot)

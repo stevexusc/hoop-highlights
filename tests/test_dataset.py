@@ -221,6 +221,32 @@ def test_capture_records_player_attribution(tmp_path, monkeypatch) -> None:
     assert by_index[2]["player"] is None
 
 
+def test_capture_shooters_override_player(tmp_path, monkeypatch) -> None:
+    """A per-clip shooter label (set in the web Play-all review UI) becomes the row's
+    `player` ground truth, overriding any event.player; it also fills clips that had none."""
+    _stub_save_frame(monkeypatch)
+    from hoopclips import dataset
+
+    wd = _build_workdir(tmp_path)
+    dataset_root = tmp_path / "ds"
+
+    save_events(
+        [
+            CandidateEvent(t=2.0, source="manual", note="layup", player="jersey-23"),
+            CandidateEvent(t=5.0, source="manual", note=""),
+        ],
+        wd / "candidates.json",
+        video={"name": "g.mp4", "size": 111, "mtime_ns": 222},
+    )
+
+    dataset.capture(wd, dataset_root=dataset_root, shooters={1: "5", 2: "35"})
+
+    rows = [json.loads(line) for line in (dataset_root / "manifest.jsonl").read_text().splitlines()]
+    by_index = {r["event_index"]: r for r in rows}
+    assert by_index[1]["player"] == "5"    # shooter override beats event.player "jersey-23"
+    assert by_index[2]["player"] == "35"   # shooter fills a clip the event left unattributed
+
+
 def test_capture_skips_stale_clip(tmp_path, monkeypatch) -> None:
     """A confirmed clip with no matching event/clip-meta is skipped gracefully."""
     _stub_save_frame(monkeypatch)
