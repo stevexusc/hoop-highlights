@@ -794,7 +794,14 @@ async function runJob(startPromise) {
       return;
     }
     prog.value = p.percent || 0;
-    phaseEl.textContent = PHASE_LABELS[p.phase] || p.phase || "Working…";
+    // Server is the source of truth for the step counter: it carries step/steps for the
+    // active phase's position in this job's phase sequence (e.g. 2/3 while cutting). Show
+    // "{label} (N/M)" for multi-step jobs; omit the counter when steps ≤ 1 or absent, so a
+    // single-step job (assemble) and any future extra phase both render correctly with no
+    // hardcoded total here.
+    const label = PHASE_LABELS[p.phase] || p.phase || "Working…";
+    phaseEl.textContent =
+      (p.step && p.steps > 1) ? `${label} (${p.step}/${p.steps})` : label;
     if (p.done) {
       finish();
       if (p.error) {

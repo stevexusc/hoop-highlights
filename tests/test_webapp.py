@@ -167,6 +167,64 @@ def test_stream_multipart_truncated_leaves_no_video(tmp_path):
     assert list(tmp_path.iterdir()) == []
 
 
+def test_progress_step_counter_per_job(tmp_path):
+    """``progress_view`` derives a dynamic per-job step counter from the active phase's
+    position in the job's declared phase sequence.
+
+    Deterministic (no ffmpeg / no poll-timing): drives ``AppState`` directly to pin the
+    full contract for every job type and the cases where the counter must be omitted.
+    """
+    state = server.AppState(workdir=tmp_path)
+
+    # manual upload: detect → cut → players
+    state.start_job("upload", server._JOB_PHASES["upload"])
+    # before any phase is reported the counter is omitted (step is null) but steps is known
+    pre = state.progress_view()
+    assert pre["step"] is None and pre["steps"] == 3
+    expected = {"detect": 1, "cut": 2, "players": 3}
+    for phase, step in expected.items():
+        state.set_progress(phase, 0.5)
+        view = state.progress_view()
+        assert (view["step"], view["steps"]) == (step, 3), f"upload phase {phase!r}: {view}"
+
+    # rim auto-label: scan → cut → players
+    state.finish_job()
+    state.start_job("autolabel", server._JOB_PHASES["autolabel"])
+    for phase, step in {"scan": 1, "cut": 2, "players": 3}.items():
+        state.set_progress(phase, 0.5)
+        view = state.progress_view()
+        assert (view["step"], view["steps"]) == (step, 3), f"autolabel phase {phase!r}: {view}"
+
+    # assemble: single step → steps == 1 (client omits the counter when steps ≤ 1)
+    state.finish_job()
+    state.start_job("assemble", server._JOB_PHASES["assemble"])
+    state.set_progress("assemble", 0.5)
+    view = state.progress_view()
+    assert (view["step"], view["steps"]) == (1, 1), view
+
+    # a job with no declared sequence reports null/null so the client omits the counter
+    state.finish_job()
+    state.start_job("mystery", None)
+    state.set_progress("whatever", 0.5)
+    view = state.progress_view()
+    assert (view["step"], view["steps"]) == (None, None), view
+
+
+def test_progress_step_counter_is_dynamic(tmp_path):
+    """Adding a phase to a job's sequence updates BOTH step and steps with no other change
+    — the counter is derived, not hardcoded, so a future extra pipeline step "just works".
+    """
+    state = server.AppState(workdir=tmp_path)
+    # a hypothetical four-step sequence (e.g. detect → transcode → cut → players)
+    state.start_job("upload", ("detect", "transcode", "cut", "players"))
+    state.set_progress("transcode", 0.5)
+    view = state.progress_view()
+    assert (view["step"], view["steps"]) == (2, 4), view
+    state.set_progress("players", 1.0)
+    view = state.progress_view()
+    assert (view["step"], view["steps"]) == (4, 4), view
+
+
 def test_safe_name_strips_path_and_specials():
     assert server._safe_name("../../etc/passwd") == "passwd"
     assert server._safe_name("My Game (1).mp4") == "My_Game__1_.mp4"
@@ -434,12 +492,17 @@ def test_progress_reports_phases(live_server, players_video):
 
     phases_seen: set[str] = set()
     percents_seen: list[int] = []
+    # phase label -> (step, steps) observed while that phase was active, so we can assert
+    # the server-provided per-job step counter ("Cutting clips… (2/3)") is correct.
+    step_by_phase: dict[str, tuple[int, int]] = {}
     deadline = time.monotonic() + 120
     progress = None
     while time.monotonic() < deadline:
         progress = json.loads(client.get("/api/progress").read())
         if progress["phase"]:
             phases_seen.add(progress["phase"])
+            if progress["step"] is not None:
+                step_by_phase[progress["phase"]] = (progress["step"], progress["steps"])
         percents_seen.append(progress["percent"])
         if progress["done"]:
             break
@@ -454,6 +517,16 @@ def test_progress_reports_phases(live_server, players_video):
     # at least one non-empty phase was reported through progress_cb
     assert phases_seen, f"no phase ever reported; percents={percents_seen}"
     assert all(0 <= p <= 100 for p in percents_seen)
+    # The manual upload job walks detect → cut → players, so every phase carries a
+    # step/steps with steps == 3 and step == that phase's 1-based position. We only
+    # assert on phases we actually observed (a fast phase can slip between polls).
+    assert step_by_phase, f"no step/steps ever reported; phases={phases_seen}"
+    expected_step = {"detect": 1, "cut": 2, "players": 3}
+    for phase, (step, steps) in step_by_phase.items():
+        assert steps == 3, f"phase {phase!r} reported steps={steps}, want 3"
+        assert step == expected_step[phase], (
+            f"phase {phase!r} reported step={step}, want {expected_step[phase]}"
+        )
 
 
 def test_second_job_while_running_is_409(live_server, players_video):
