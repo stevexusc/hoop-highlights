@@ -491,6 +491,11 @@ def _run_detect_pipeline(
     optional *progress_cb* is threaded into the slow ops so the bar reflects real work.
     ``players`` failures (e.g. no motion on a synthetic clip) are non-fatal — the roster
     is an optional hint, not a gate on confirming clips.
+
+    Clip padding is chosen here, by cut source: the rim (auto-label) flow gets the tight
+    3 s pre / 2 s post (rim events lead the make); the manual upload flow keeps 4 s / 1 s.
+    The split lives in :func:`pipeline.padding_for_source` and is passed to ``cut`` as args
+    — there is no per-detector dict inside ``cut`` (IDEA-017).
     """
     state.video = video_path
     log = log if log is not None else []
@@ -499,7 +504,9 @@ def _run_detect_pipeline(
         progress_cb=progress_cb, **detect_options,
     )
     log.append(f"detected {len(events)} candidate event(s)")
-    clips = _capture(log, pipeline.cut, video_path, state.workdir, progress_cb=progress_cb)
+    pre, post = pipeline.padding_for_source(detector_name)
+    clips = _capture(log, pipeline.cut, video_path, state.workdir,
+                     pre=pre, post=post, progress_cb=progress_cb)
     log.append(f"cut {len(clips)} clip(s)")
     try:
         _capture(log, pipeline.players_scan, video_path, state.workdir,

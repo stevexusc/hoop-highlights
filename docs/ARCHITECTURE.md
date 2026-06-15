@@ -263,10 +263,18 @@ offset read from `clips.json` (Approach A — no need to re-open the original vi
   — re-encode for frame accuracy (stream copy snaps to keyframes and ruins short clips).
 - **Concat**: concat demuxer with `-c copy` — lossless and safe because all clips were
   re-encoded with identical settings by the cut stage.
-- Padding default: 4 s pre-roll / 1 s post-roll around the event timestamp (the play develops
-  before the make, so we favour the lead-up to the basket over the aftermath; the mark is the
-  made-basket moment). Clamped to [0, duration]; events past the end of the video are skipped
-  with a warning.
+- Padding by cut source: the **caller** picks pre/post and passes them to `pipeline.cut`
+  (no per-detector dict inside `cut` — IDEA-017 rejected that; `cut`'s own defaults stay the
+  manual 4 s / 1 s). The split is a flat 2-way `pipeline.padding_for_source`:
+  - **Manual** (user/scorekeeper mark — `/api/upload`, CLI manual): **4 s pre / 1 s post**.
+    The mark IS the made-basket moment, so favour the lead-up over the aftermath.
+  - **Auto / rim** (`/api/autolabel`, CLI rim `run`/`cut`): **3 s pre / 2 s post**. The rim
+    event is the ball-arrives-at-the-rim moment, which LEADS the make by ~0.9 s (IDEA-001
+    frame audit, event−make −0.9…+0.1 s). 3 s pre trims the over-long lead-in; 2 s post
+    captures the ball going through (1 s post left only ~0.1 s and cut off the make).
+
+  Both are clamped to [0, duration]; events past the end of the video are skipped with a
+  warning. An explicit `--pre`/`--post` on the CLI overrides the per-source default.
 - Binary discovery: `$HOOPCLIPS_FFMPEG` / `$HOOPCLIPS_FFPROBE` overrides, else `shutil.which`;
   missing binaries produce a clear actionable error (and let tests simulate absence).
 
