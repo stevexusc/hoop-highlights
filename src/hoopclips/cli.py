@@ -5,7 +5,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from hoopclips import __version__, doctor, pipeline, source
+from hoopclips import __version__, cleanup, doctor, pipeline, source
 from hoopclips.detectors import DetectorError
 from hoopclips.events import parse_timecode
 
@@ -142,6 +142,19 @@ def _build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--port", type=int, default=8765, help="bind port (default 8765)")
     serve.add_argument("--no-browser", action="store_true", help="don't auto-open a browser")
 
+    clean = sub.add_parser(
+        "clean",
+        help="free disk: delete regenerable clips/reel/cache — keeps the training dataset",
+    )
+    clean.add_argument("--workdir", type=Path, default=Path("out"),
+                       help="workdir to clean (default: out)")
+    clean.add_argument("--delete", action="store_true",
+                       help="actually delete (default is a dry run that only reports)")
+    clean.add_argument("--videos", action="store_true",
+                       help="ALSO remove the uploaded source video(s) — IRREVERSIBLE, opt-in")
+    clean.add_argument("--all-workdirs", action="store_true",
+                       help="clean every workdir found under --workdir, not just --workdir itself")
+
     return parser
 
 
@@ -230,9 +243,16 @@ def main(argv: list[str] | None = None) -> int:
 
             serve_app(args.workdir, host=args.host, port=args.port,
                       open_browser=not args.no_browser)
+        elif args.command == "clean":
+            cleanup.clean(
+                args.workdir,
+                delete=args.delete,
+                include_videos=args.videos,
+                all_workdirs=args.all_workdirs,
+            )
         return 0
     except (pipeline.PipelineError, DetectorError, source.SourceError,
-            doctor.DiskSpaceError, ValueError) as exc:
+            doctor.DiskSpaceError, cleanup.CleanupError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     except Exception as exc:  # pragma: no cover - unexpected crash path
