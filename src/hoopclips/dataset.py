@@ -1,4 +1,5 @@
-"""Dataset capture: label clips as make/non_make and write a manifest for training.
+"""Dataset capture: label clips as make/non_make (+ a counted flag) and write a manifest
+for training.
 
 Public surface
 --------------
@@ -7,9 +8,24 @@ dataset_dir() -> Path
 
 capture(workdir, *, dataset_root=None, frames=DEFAULT_FRAMES,
         width=DEFAULT_WIDTH, venue=None) -> dict[str, int]
-    Scans confirmed/ and review/ in *workdir*, extracts frame crops, and
-    upserts rows into <dataset_root>/manifest.jsonl.
-    Returns {"make": <n>, "non_make": <n>} for rows captured this call.
+    Scans confirmed/, uncounted/ and review/ in *workdir*, extracts frame crops,
+    and upserts rows into <dataset_root>/manifest.jsonl.
+    Returns {"make": <n>, "non_make": <n>, "uncounted": <n>} for rows captured this
+    call ("uncounted" is a subset of "make" — those rows carry ``counted: false``).
+
+Manifest label/`counted` semantics
+-----------------------------------
+Each row carries ``label`` (``make`` | ``non_make``) and ``counted`` (bool: "does this
+count toward the game score?"):
+
+- confirmed/ clip  → ``make``,     ``counted: true``   (a real, counted basket)
+- uncounted/ clip  → ``make``,     ``counted: false``  (visually a make, but pre-game /
+                                                         warmup — does not count)
+- review/ clip     → ``non_make``, ``counted: false``  (left under review = denied)
+
+A pre-game make is *visually* a real ball-through-hoop, so it is captured as a positive
+``make`` (preserving the make signal for the visual detector) but flagged
+``counted: false`` so any game-scoring consumer filters it out. It is NEVER ``non_make``.
 """
 from __future__ import annotations
 
@@ -60,7 +76,7 @@ def capture(
     ----------
     workdir:
         Pipeline workdir containing ``candidates.json``, ``clips.json``,
-        ``confirmed/``, and ``review/``.
+        ``confirmed/``, ``uncounted/`` and ``review/``.
     dataset_root:
         Root of the dataset tree.  Defaults to ``dataset_dir()``.
     frames:
@@ -73,7 +89,9 @@ def capture(
 
     Returns
     -------
-    dict with keys ``"make"`` and ``"non_make"`` counting rows captured this call.
+    dict with keys ``"make"``, ``"non_make"`` and ``"uncounted"`` counting rows captured
+    this call. ``"uncounted"`` is a subset of ``"make"`` (those rows carry
+    ``counted: false``).
     """
     workdir = Path(workdir)
     dataset_root = Path(dataset_root) if dataset_root is not None else dataset_dir()
@@ -103,20 +121,28 @@ def capture(
     game_id = Path(video["name"]).stem if video else workdir.name
 
     # ------------------------------------------------------------------
-    # Collect positives (confirmed) and negatives (review)
+    # Collect labelled clips from the three buckets. Each entry is
+    # (path, label, counted): confirmed/ → counted makes, uncounted/ → makes that don't
+    # count (pre-game/warmup — captured as positives but flagged counted=false, NEVER
+    # non_make), review/ → non_make negatives (left under review = denied).
     # ------------------------------------------------------------------
     confirmed_dir = workdir / "confirmed"
+    uncounted_dir = workdir / "uncounted"
     review_dir = workdir / "review"
 
-    positives: list[tuple[Path, str]] = [
-        (p, "make")
-        for p in (sorted(confirmed_dir.glob("clip_*.mp4")) if confirmed_dir.exists() else [])
+    def _glob(d: Path) -> list[Path]:
+        return sorted(d.glob("clip_*.mp4")) if d.exists() else []
+
+    positives: list[tuple[Path, str, bool]] = [
+        (p, "make", True) for p in _glob(confirmed_dir)
     ]
-    negatives: list[tuple[Path, str]] = [
-        (p, "non_make")
-        for p in (sorted(review_dir.glob("clip_*.mp4")) if review_dir.exists() else [])
+    uncounted: list[tuple[Path, str, bool]] = [
+        (p, "make", False) for p in _glob(uncounted_dir)
     ]
-    all_clips = positives + negatives
+    negatives: list[tuple[Path, str, bool]] = [
+        (p, "non_make", False) for p in _glob(review_dir)
+    ]
+    all_clips = positives + uncounted + negatives
 
     # ------------------------------------------------------------------
     # Build new manifest rows
@@ -125,7 +151,7 @@ def capture(
     offsets = FRAME_OFFSETS[:frames]
     resolved_venue = venue if venue is not None else os.environ.get(VENUE_ENV)
 
-    for clip_path, label in all_clips:
+    for clip_path, label, counted in all_clips:
         try:
             clip_index = int(clip_path.name.split("_")[1])
         except (ValueError, IndexError):
@@ -157,6 +183,10 @@ def capture(
             "event_index": clip_index,
             "t": event.t,
             "label": label,
+            # Does this clip count toward the game score? Pre-game/warmup makes are still
+            # positive makes (counted=false) so the visual detector keeps the make signal,
+            # while game-scoring consumers filter on counted. non_make is never counted.
+            "counted": counted,
             "detector": event.source,
             "detector_confidence": event.confidence,
             "detector_note": event.note,
@@ -200,4 +230,12 @@ def capture(
     # ------------------------------------------------------------------
     make_count = sum(1 for r in new_rows if r["label"] == "make")
     non_make_count = sum(1 for r in new_rows if r["label"] == "non_make")
-    return {"make": make_count, "non_make": non_make_count}
+    # uncounted is the subset of makes flagged counted=false (pre-game/warmup baskets)
+    uncounted_count = sum(
+        1 for r in new_rows if r["label"] == "make" and not r["counted"]
+    )
+    return {
+        "make": make_count,
+        "non_make": non_make_count,
+        "uncounted": uncounted_count,
+    }

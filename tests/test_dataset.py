@@ -90,7 +90,7 @@ def test_capture_labels_and_rows(tmp_path, monkeypatch) -> None:
 
     result = dataset.capture(wd, dataset_root=dataset_root)
 
-    assert result == {"make": 1, "non_make": 1}
+    assert result == {"make": 1, "non_make": 1, "uncounted": 0}
 
     manifest = dataset_root / "manifest.jsonl"
     assert manifest.exists()
@@ -182,7 +182,7 @@ def test_no_video_meta_fallback(tmp_path, monkeypatch) -> None:
     )
 
     result = dataset.capture(wd, dataset_root=dataset_root)
-    assert result == {"make": 1, "non_make": 1}
+    assert result == {"make": 1, "non_make": 1, "uncounted": 0}
 
     manifest = dataset_root / "manifest.jsonl"
     lines = manifest.read_text().splitlines()
@@ -235,7 +235,7 @@ def test_capture_skips_stale_clip(tmp_path, monkeypatch) -> None:
     result = dataset.capture(wd, dataset_root=dataset_root)
 
     # Only the two real clips are captured; the stale one is silently dropped
-    assert result == {"make": 1, "non_make": 1}
+    assert result == {"make": 1, "non_make": 1, "uncounted": 0}
 
     manifest = dataset_root / "manifest.jsonl"
     lines = manifest.read_text().splitlines()
@@ -244,3 +244,79 @@ def test_capture_skips_stale_clip(tmp_path, monkeypatch) -> None:
     rows = [json.loads(line) for line in lines]
     indices = {r["event_index"] for r in rows}
     assert indices == {1, 2}
+
+
+# ---------------------------------------------------------------------------
+# IDEA-032: the uncounted/ bucket (pre-game/warmup makes)
+# ---------------------------------------------------------------------------
+
+def _build_workdir_with_uncounted(tmp_path: Path) -> Path:
+    """A workdir with three clips: 1 confirmed (counted make), 2 review (non_make),
+    3 uncounted (a real-looking make that doesn't count)."""
+    wd = tmp_path / "game_workdir"
+    wd.mkdir()
+    save_events(
+        [
+            CandidateEvent(t=2.0, confidence=0.9, source="manual", note="layup"),
+            CandidateEvent(t=5.0, confidence=0.7, source="rim", note=""),
+            CandidateEvent(t=9.0, confidence=0.8, source="rim", note="warmup"),
+        ],
+        wd / "candidates.json",
+        video={"name": "g.mp4", "size": 111, "mtime_ns": 222},
+    )
+    clips_data = {
+        "version": 1,
+        "clips": [
+            {"name": "clip_001_t2.0.mp4", "index": 1, "t": 2.0, "start": 0.0, "pre": 8.0, "post": 4.0},
+            {"name": "clip_002_t5.0.mp4", "index": 2, "t": 5.0, "start": 0.0, "pre": 8.0, "post": 4.0},
+            {"name": "clip_003_t9.0.mp4", "index": 3, "t": 9.0, "start": 0.0, "pre": 8.0, "post": 4.0},
+        ],
+    }
+    (wd / "clips.json").write_text(json.dumps(clips_data, indent=2) + "\n")
+    for sub in ("confirmed", "review", "uncounted"):
+        (wd / sub).mkdir()
+    (wd / "confirmed" / "clip_001_t2.0.mp4").write_bytes(b"x")
+    (wd / "review" / "clip_002_t5.0.mp4").write_bytes(b"x")
+    (wd / "uncounted" / "clip_003_t9.0.mp4").write_bytes(b"x")
+    return wd
+
+
+def test_capture_uncounted_is_make_with_counted_false(tmp_path, monkeypatch) -> None:
+    """THE CRITICAL TEST: an uncounted clip is captured as a positive `make` with
+    `counted: false`, and is NEVER labelled `non_make` (which would teach the visual
+    make-detector that a genuine ball-through-hoop is not a make)."""
+    _stub_save_frame(monkeypatch)
+    from hoopclips import dataset
+
+    wd = _build_workdir_with_uncounted(tmp_path)
+    dataset_root = tmp_path / "ds"
+
+    result = dataset.capture(wd, dataset_root=dataset_root)
+    # 2 makes total (confirmed + uncounted), 1 non_make, 1 of the makes is uncounted
+    assert result == {"make": 2, "non_make": 1, "uncounted": 1}
+
+    rows = [json.loads(line) for line in (dataset_root / "manifest.jsonl").read_text().splitlines()]
+    by_index = {r["event_index"]: r for r in rows}
+
+    # confirmed clip → make + counted:true
+    assert by_index[1]["label"] == "make"
+    assert by_index[1]["counted"] is True
+
+    # review clip → non_make + counted:false
+    assert by_index[2]["label"] == "non_make"
+    assert by_index[2]["counted"] is False
+
+    # uncounted clip → make + counted:false, and NEVER non_make
+    assert by_index[3]["label"] == "make", "uncounted must be a positive make, never non_make"
+    assert by_index[3]["label"] != "non_make"
+    assert by_index[3]["counted"] is False
+
+
+def test_capture_no_uncounted_dir_is_safe(tmp_path, monkeypatch) -> None:
+    """A workdir without an uncounted/ dir still captures cleanly (count is 0)."""
+    _stub_save_frame(monkeypatch)
+    from hoopclips import dataset
+
+    wd = _build_workdir(tmp_path)  # no uncounted/ dir
+    result = dataset.capture(wd, dataset_root=tmp_path / "ds")
+    assert result["uncounted"] == 0

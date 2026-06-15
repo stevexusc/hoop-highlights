@@ -126,8 +126,12 @@ def cut(video: Path, workdir: Path, pre: float = 4.0, post: float = 1.0,
     return clips
 
 
-def _parse_keep(spec: str, available: list[int]) -> list[int]:
-    """Parse a keep spec: 'all', single indices, and ranges — e.g. '1-3,5'."""
+def _parse_keep(spec: str, available: list[int], *, arg: str = "--keep") -> list[int]:
+    """Parse an index spec: 'all', single indices, and ranges — e.g. '1-3,5'.
+
+    *arg* names the originating flag (``--keep`` or ``--uncounted``) so error messages
+    point at the right option.
+    """
     spec = spec.strip().lower()
     if spec == "all":
         return available
@@ -141,16 +145,16 @@ def _parse_keep(spec: str, available: list[int]) -> list[int]:
             try:
                 start, end = int(low), int(high)
             except ValueError:
-                raise PipelineError(f"bad --keep range {token!r} — expected e.g. 1-3") from None
+                raise PipelineError(f"bad {arg} range {token!r} — expected e.g. 1-3") from None
             if end < start:
-                raise PipelineError(f"bad --keep range {token!r} — end before start")
+                raise PipelineError(f"bad {arg} range {token!r} — end before start")
             indices.extend(range(start, end + 1))
         else:
             try:
                 indices.append(int(token))
             except ValueError:
                 raise PipelineError(
-                    f"bad --keep value {token!r} — use indices, ranges or 'all' (e.g. 1,3-5)"
+                    f"bad {arg} value {token!r} — use indices, ranges or 'all' (e.g. 1,3-5)"
                 ) from None
     # dedupe while preserving order — '1,1' or overlapping ranges must not move a clip twice
     seen: set[int] = set()
@@ -161,35 +165,76 @@ def confirm(
     workdir: Path,
     keep_spec: str,
     *,
+    uncounted_spec: str | None = None,
     capture_dataset: bool = True,
     dataset_root: Path | None = None,
     venue: str | None = None,
 ) -> list[Path]:
+    """Route reviewed clips: ``keep`` → ``confirmed/`` (counted makes), ``uncounted`` →
+    ``uncounted/`` (real-looking makes that don't count toward the game — e.g. warmup /
+    pre-game shots). Clips left in ``review/`` (neither kept nor uncounted) stay implicitly
+    denied. Then capture the dataset.
+
+    A pre-game make is *visually* a real basket, so it must NEVER become a ``non_make``
+    negative (that would teach the make-detector a genuine ball-through-hoop is not a make).
+    Routing it to its own ``uncounted/`` bucket keeps it out of ``review/`` before capture,
+    and ``dataset.capture`` records it as a positive ``make`` with ``counted: false``.
+
+    Returns the clips moved into ``confirmed/`` (the counted keepers), preserving the prior
+    return contract — uncounted moves are not included.
+    """
     workdir = Path(workdir)
     review = workdir / "review"
     available = sorted(review.glob("clip_*.mp4")) if review.exists() else []
     if not available:
         raise PipelineError(f"no clips in {review} — run cut first")
     by_index = {int(p.name.split("_")[1]): p for p in available}
-    keep = _parse_keep(keep_spec, sorted(by_index))
-    confirmed_dir = workdir / "confirmed"
-    confirmed_dir.mkdir(parents=True, exist_ok=True)
-    moved: list[Path] = []
-    for index in keep:
-        clip = by_index.get(index)
-        if clip is None:
-            raise PipelineError(
-                f"no review clip with index {index} — available: {sorted(by_index)}"
-            )
-        target = confirmed_dir / clip.name
-        shutil.move(str(clip), target)
-        moved.append(target)
-    print(f"confirmed {len(moved)} clip(s) → {confirmed_dir}")
+    keep = _parse_keep(keep_spec, sorted(by_index)) if keep_spec.strip() else []
+    uncounted = (
+        _parse_keep(uncounted_spec, sorted(by_index), arg="--uncounted")
+        if uncounted_spec and uncounted_spec.strip()
+        else []
+    )
+
+    # A clip is either a counted keeper OR set aside as uncounted, never both.
+    clash = sorted(set(keep) & set(uncounted))
+    if clash:
+        raise PipelineError(
+            f"clip(s) {clash} are in both --keep and --uncounted — a clip is either a "
+            f"counted keeper or uncounted, not both"
+        )
+
+    def _move(indices: list[int], dest: Path, arg: str) -> list[Path]:
+        dest.mkdir(parents=True, exist_ok=True)
+        out: list[Path] = []
+        for index in indices:
+            clip = by_index.get(index)
+            if clip is None:
+                raise PipelineError(
+                    f"no review clip with index {index} ({arg}) — "
+                    f"available: {sorted(by_index)}"
+                )
+            target = dest / clip.name
+            shutil.move(str(clip), target)
+            out.append(target)
+        return out
+
+    # Move uncounted first so those clips are out of review/ before capture runs and never
+    # get labelled non_make; then move the counted keepers into confirmed/.
+    uncounted_moved = _move(uncounted, workdir / "uncounted", "--uncounted")
+    moved = _move(keep, workdir / "confirmed", "--keep")
+    print(f"confirmed {len(moved)} clip(s) → {workdir / 'confirmed'}")
+    if uncounted_moved:
+        print(f"set aside {len(uncounted_moved)} uncounted clip(s) → {workdir / 'uncounted'}")
     if capture_dataset:
         try:
             counts = dataset.capture(workdir, dataset_root=dataset_root, venue=venue)
             root = dataset_root if dataset_root is not None else dataset.dataset_dir()
-            print(f"dataset: +{counts['make']} make / +{counts['non_make']} non_make → {root}")
+            print(
+                f"dataset: +{counts['make']} make "
+                f"(incl. {counts['uncounted']} uncounted) "
+                f"/ +{counts['non_make']} non_make → {root}"
+            )
         except Exception as exc:
             print(f"warning: dataset capture skipped: {exc}", file=sys.stderr)
     return moved
@@ -202,11 +247,14 @@ def status(workdir: Path) -> None:
     n_candidates = len(load_events(candidates)) if candidates.exists() else 0
     n_review = len(list((workdir / "review").glob("clip_*.mp4")))
     n_confirmed = len(list((workdir / "confirmed").glob("clip_*.mp4")))
+    n_uncounted = len(list((workdir / "uncounted").glob("clip_*.mp4")))
 
     print(f"workdir: {workdir}")
     print(f"  {n_candidates} candidate event(s) detected")
     print(f"  {n_review} clip(s) awaiting review")
     print(f"  {n_confirmed} confirmed clip(s)")
+    if n_uncounted:
+        print(f"  {n_uncounted} uncounted clip(s) (pre-game/warmup makes — not in the reel)")
     if n_candidates == 0:
         print("next: hoopclips detect --video <game.mp4> --detector manual|gemini ...")
     elif n_review == 0 and n_confirmed == 0:

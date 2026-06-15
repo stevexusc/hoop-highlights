@@ -261,6 +261,20 @@ def test_snapshot_reflects_clips_and_ranking(tmp_path):
     assert first["verdict"] == "likely" and first["src"].endswith("clip_001_t8.0.mp4")
     assert "verdict" not in next(c for c in snap["clips"] if c["index"] == 2)
     assert snap["reel"] is None
+    assert snap["uncounted"] == []  # no uncounted bucket yet
+
+
+def test_snapshot_reflects_uncounted_bucket(tmp_path):
+    """A clip in uncounted/ surfaces in the snapshot's `uncounted` list (so a reload
+    reflects the third state), with a /media/uncounted/ src."""
+    wd = tmp_path / "wd"
+    (wd / "uncounted").mkdir(parents=True)
+    (wd / "uncounted" / "clip_003_t9.0.mp4").write_bytes(b"x")
+    snap = server.AppState(workdir=wd).snapshot()
+    assert len(snap["uncounted"]) == 1
+    entry = snap["uncounted"][0]
+    assert entry["index"] == 3
+    assert entry["src"] == "/media/uncounted/clip_003_t9.0.mp4"
 
 
 # ---------------------------------------------------------------------------
@@ -502,6 +516,32 @@ def test_confirm_without_selection_is_rejected(live_server):
     with pytest.raises(urllib.error.HTTPError) as excinfo:
         client.post_json("/api/confirm", {"keep": ""})
     assert excinfo.value.code == HTTPStatus.BAD_REQUEST
+
+
+def test_confirm_without_selection_with_empty_uncounted_is_rejected(live_server):
+    """Both keep and uncounted empty → still a 400 (nothing to confirm)."""
+    client, _ = live_server
+    with pytest.raises(urllib.error.HTTPError) as excinfo:
+        client.post_json("/api/confirm", {"keep": "", "uncounted": ""})
+    assert excinfo.value.code == HTTPStatus.BAD_REQUEST
+
+
+def test_confirm_routes_uncounted_clip(live_server, players_video):
+    """POST /api/confirm with `uncounted` moves that clip into the uncounted/ bucket
+    (out of review, out of confirmed), and the returned snapshot reflects it."""
+    client, _ = live_server
+    body, content_type = _multipart([
+        ("timestamps", None, b"00:05, first\n00:12, second\n"),
+        ("video", "players.mp4", Path(players_video).read_bytes()),
+    ])
+    snap = _run_and_wait(client, "/api/upload", body, content_type)
+    assert len(snap["clips"]) == 2
+
+    # keep #1, set #2 aside as uncounted (a real-looking make that doesn't count)
+    snap = json.loads(client.post_json("/api/confirm", {"keep": "1", "uncounted": "2"}).read())
+    assert [c["index"] for c in snap["confirmed"]] == [1]
+    assert [c["index"] for c in snap["uncounted"]] == [2]
+    assert snap["clips"] == []  # neither clip left under review
 
 
 def test_media_path_traversal_blocked(live_server):

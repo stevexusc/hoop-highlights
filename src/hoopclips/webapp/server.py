@@ -13,7 +13,9 @@ POST /api/upload       multipart: ``video`` file (+ optional ``timestamps`` text
                        ``timestamps_file``) → detect + cut + players, returns state
 POST /api/autolabel    multipart: ``video`` file + ``rim`` ``x,y,w,h`` box → rim detector
                        (no verify pass) detect + cut + players, returns state
-POST /api/confirm      JSON ``{"keep": "1,3-5"}`` → pipeline.confirm, returns state
+POST /api/confirm      JSON ``{"keep": "1,3-5", "uncounted": "2"}`` → pipeline.confirm;
+                       ``keep`` → confirmed/, ``uncounted`` → uncounted/ (pre-game/warmup
+                       makes), returns state
 POST /api/assemble     → pipeline.assemble → ``reel.mp4``, returns ``{"reel": ...}``
 POST /api/reset        JSON ``{"scope": "results"|"full"}`` → clear workdir; ``full`` also
                        removes the uploaded video. Returns the (now-empty) state snapshot.
@@ -148,6 +150,13 @@ class AppState:
             _clip_entry(p, "confirmed", ranking)
             for p in sorted((wd / "confirmed").glob("clip_*.mp4"))
         ]
+        # The third bucket: pre-game/warmup makes set aside via the "Not counted" action —
+        # out of the reel, captured as make+counted:false (never non_make). Surface it so a
+        # reload reflects the third state.
+        uncounted = [
+            _clip_entry(p, "uncounted", ranking)
+            for p in sorted((wd / "uncounted").glob("clip_*.mp4"))
+        ]
         reel = wd / "reel.mp4"
         return {
             "workdir": str(wd),
@@ -155,6 +164,7 @@ class AppState:
             "roster": roster,
             "clips": clips,
             "confirmed": confirmed,
+            "uncounted": uncounted,
             "reel": "/reel" if reel.exists() else None,
         }
 
@@ -751,11 +761,13 @@ class Handler(BaseHTTPRequestHandler):
     def _handle_confirm(self) -> None:
         data = self._read_json()
         keep = str(data.get("keep", "")).strip()
-        if not keep:
+        uncounted = str(data.get("uncounted", "")).strip()
+        if not keep and not uncounted:
             raise WebError(HTTPStatus.BAD_REQUEST, "no clips selected to confirm")
         with self.state.lock:
             log: list[str] = []
-            _capture(log, pipeline.confirm, self.state.workdir, keep)
+            _capture(log, pipeline.confirm, self.state.workdir, keep,
+                     uncounted_spec=uncounted)
             snapshot = self.state.snapshot()
         snapshot["log"] = log
         self._send_json(snapshot)
@@ -974,7 +986,7 @@ def _resolve_within(root: Path, rel: str) -> Path:
 def _reset_workdir(workdir: Path) -> None:
     """Clear prior pipeline state so a new upload starts clean (single-session model)."""
     workdir.mkdir(parents=True, exist_ok=True)
-    for name in ("review", "confirmed", "players"):
+    for name in ("review", "confirmed", "uncounted", "players"):
         shutil.rmtree(workdir / name, ignore_errors=True)
     for name in ("candidates.json", "clips.json", "players.json", "ranking.json",
                  "review.html", "reel.mp4", "reel.concat.txt",
