@@ -442,6 +442,20 @@ def then_clip_duration_at(ctx, idx, expected):
     assert abs(dur - expected) < 0.6, f"clip {idx}: duration {dur:.2f}s, wanted ~{expected}s"
 
 
+@then(parsers.parse("review clip {idx:d} was cut with {pre:g} s pre-roll and {post:g} s post-roll"))
+def then_clip_padding_at(ctx, idx, pre, post):
+    """Assert the per-source padding recorded in clips.json for one clip (IDEA-026)."""
+    import json
+
+    clips = json.loads((ctx["workdir"] / "clips.json").read_text())["clips"]
+    by_index = {entry["index"]: entry for entry in clips}
+    assert idx in by_index, f"no clips.json entry with index {idx}: {sorted(by_index)}"
+    entry = by_index[idx]
+    assert (entry["pre"], entry["post"]) == (pre, post), (
+        f"clip {idx}: padding {entry['pre']}/{entry['post']}, wanted {pre}/{post}"
+    )
+
+
 @then("the output warns about a skipped event")
 def then_warns_skipped(ctx):
     code, out, err = ctx["results"]["cut"]

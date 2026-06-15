@@ -41,7 +41,9 @@ GEMINI_API_KEY=... hoopclips detect --video game.mp4 --detector gemini --workdir
 # (optional) verify each candidate with Gemini on a few frames — keeps only confirmed makes
 GEMINI_API_KEY=... hoopclips verify --video game.mp4 --workdir out/
 
-# 2. Cut padded candidate clips (default 4 s pre-roll, 1 s post-roll)
+# 2. Cut padded candidate clips. Padding is chosen by detector: manual marks land on the
+#    make → 4 s pre / 1 s post; rim (auto) events lead the make → 3 s pre / 2 s post.
+#    Override either with --pre/--post.
 hoopclips cut --video game.mp4 --workdir out/
 
 # 2.5 Check where you're up to at any point

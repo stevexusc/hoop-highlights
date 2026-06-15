@@ -50,9 +50,10 @@ Feature: Rim detector — ball-at-the-rim moments from an orange-pixel scan
     Then the detect command succeeds
     And the candidates file contains 1 events
 
-  Scenario: Rim events are cut with tight rim padding by default
+  Scenario: Rim events are cut with the auto padding (3 s pre / 2 s post) by default
     Given a synthetic rim video with ball drops through the rim at 6.2 and 15.2 seconds
     And a candidates file with a rim event at 6.2 seconds
     When I run cut with default padding
     Then the cut command succeeds
     And review clip 1 is about 5 seconds long
+    And review clip 1 was cut with 3 s pre-roll and 2 s post-roll

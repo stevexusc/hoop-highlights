@@ -64,8 +64,10 @@ def _build_parser() -> argparse.ArgumentParser:
     cut = sub.add_parser("cut", help="cut padded candidate clips into <workdir>/review/")
     _add_video_argument(cut)
     cut.add_argument("--workdir", required=True, type=Path)
-    cut.add_argument("--pre", type=float, default=4.0, help="pre-roll seconds (default 4)")
-    cut.add_argument("--post", type=float, default=1.0, help="post-roll seconds (default 1)")
+    cut.add_argument("--pre", type=float, default=None,
+                     help="pre-roll seconds (default: by detector — rim 3, manual 4)")
+    cut.add_argument("--post", type=float, default=None,
+                     help="post-roll seconds (default: by detector — rim 2, manual 1)")
 
     confirm = sub.add_parser("confirm", help="move keeper clips to <workdir>/confirmed/")
     confirm.add_argument("--workdir", required=True, type=Path)
@@ -129,8 +131,10 @@ def _build_parser() -> argparse.ArgumentParser:
 
     run = sub.add_parser("run", help="detect + cut in one step")
     _add_detect_arguments(run)
-    run.add_argument("--pre", type=float, default=4.0)
-    run.add_argument("--post", type=float, default=1.0)
+    run.add_argument("--pre", type=float, default=None,
+                     help="pre-roll seconds (default: by detector — rim 3, manual 4)")
+    run.add_argument("--post", type=float, default=None,
+                     help="post-roll seconds (default: by detector — rim 2, manual 1)")
 
     serve = sub.add_parser("serve", help="launch the local web UI over the pipeline")
     serve.add_argument("--workdir", required=True, type=Path)
@@ -159,6 +163,20 @@ def _detect_options(args: argparse.Namespace) -> dict:
     return options
 
 
+def _resolve_padding(pre: float | None, post: float | None,
+                     source: str | None) -> tuple[float, float]:
+    """Pick (pre, post) for a cut, honouring explicit --pre/--post over the per-source default.
+
+    *source* is the detector that produced the candidates (rim → auto 3/2, else manual 4/1).
+    An explicitly supplied --pre or --post wins per-axis; the unset axis falls back to the
+    source default. With neither flag set the call is the sanctioned caller-side per-source
+    split (see pipeline.padding_for_source) — not a dict inside cut().
+    """
+    default_pre, default_post = pipeline.padding_for_source(source)
+    return (default_pre if pre is None else pre,
+            default_post if post is None else post)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     try:
@@ -171,7 +189,11 @@ def main(argv: list[str] | None = None) -> int:
             events = pipeline.detect(args.video, args.detector, args.workdir, **_detect_options(args))
             print(f"detected {len(events)} candidate event(s) → {args.workdir / 'candidates.json'}")
         elif args.command == "cut":
-            pipeline.cut(args.video, args.workdir, pre=args.pre, post=args.post)
+            # standalone cut has no --detector: read the source the detect stage stamped
+            # onto candidates.json so rim candidates still get the tight 3/2 auto padding.
+            pre, post = _resolve_padding(args.pre, args.post,
+                                         pipeline.candidates_source(args.workdir))
+            pipeline.cut(args.video, args.workdir, pre=pre, post=post)
         elif args.command == "confirm":
             pipeline.confirm(
                 args.workdir, args.keep,
@@ -198,7 +220,9 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "run":
             events = pipeline.detect(args.video, args.detector, args.workdir, **_detect_options(args))
             print(f"detected {len(events)} candidate event(s)")
-            pipeline.cut(args.video, args.workdir, pre=args.pre, post=args.post)
+            # run knows the detector directly → rim gets auto 3/2, manual/other gets 4/1.
+            pre, post = _resolve_padding(args.pre, args.post, args.detector)
+            pipeline.cut(args.video, args.workdir, pre=pre, post=post)
             print(f"next: review {args.workdir / 'review'} and run "
                   f"'hoopclips confirm --workdir {args.workdir} --keep ...'")
         elif args.command == "serve":

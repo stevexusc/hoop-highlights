@@ -16,6 +16,49 @@ class PipelineError(ValueError):
     """Expected/input error: bad paths, empty inputs, missing prior stages."""
 
 
+# Clip padding by CUT SOURCE, chosen by the CALLER (CLI / webapp) and passed to cut() as
+# pre/post args — NOT a per-detector dict inside cut() (IDEA-017 deliberately rejected that;
+# cut()'s own defaults stay 4.0/1.0, the manual values). This is a flat 2-way split:
+#
+#   AUTO (rim detector): the event time is the ball-arrives-at-the-rim moment, which LEADS
+#   the make by ~0.9 s (IDEA-001 frame audit, event−make −0.9…+0.1 s). 3 s pre trims the
+#   over-long lead-in (the rim event already leads), 2 s post captures the ball going
+#   through (with 1 s post the make at ~T+0.9 left only ~0.1 s and the through-the-rim
+#   was cut off).
+#   MANUAL: the user marks AT the made-basket moment, so the make has already happened at
+#   the mark — favour the lead-up with 4 s pre / 1 s post.
+AUTO_PADDING = (3.0, 2.0)    # rim / auto-detected events
+MANUAL_PADDING = (4.0, 1.0)  # manually marked events (== cut() defaults)
+
+# Detector sources whose events get the AUTO padding. Everything else (manual, gemini,
+# stub, …) gets MANUAL padding — these are user/scorekeeper marks at the make moment.
+_AUTO_SOURCES = frozenset({"rim"})
+
+
+def padding_for_source(source: str | None) -> tuple[float, float]:
+    """(pre, post) for a cut whose events came from *source*.
+
+    Auto detectors that LEAD the make (rim) get AUTO_PADDING (3 s pre / 2 s post); manual
+    and other mark-at-the-make sources get MANUAL_PADDING (4 s pre / 1 s post). The caller
+    passes the result straight into :func:`cut` — cut() itself stays source-agnostic.
+    """
+    return AUTO_PADDING if source in _AUTO_SOURCES else MANUAL_PADDING
+
+
+def candidates_source(workdir: Path) -> str | None:
+    """The detector source recorded on the first candidate event, or ``None``.
+
+    Lets the standalone ``cut`` command pick per-source padding without a ``--detector``
+    flag: it reads the source the detect stage already stamped onto candidates.json.
+    Returns ``None`` if there are no candidates (caller then falls back to MANUAL_PADDING).
+    """
+    candidates = Path(workdir) / "candidates.json"
+    if not candidates.exists():
+        return None
+    events = load_events(candidates)
+    return events[0].source if events else None
+
+
 def detect(video: Path, detector_name: str, workdir: Path,
            progress_cb: Callable[[str, float], None] | None = None,
            **options) -> list[CandidateEvent]:
