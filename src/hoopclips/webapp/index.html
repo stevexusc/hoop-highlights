@@ -61,11 +61,25 @@
   .player {
     background: var(--card); border: 1px solid var(--line); border-radius: 10px;
     padding: 0.6rem; width: 150px; text-align: center;
+    cursor: pointer; transition: border-color .15s, box-shadow .15s, background .15s;
   }
+  .player:hover { border-color: var(--accent); }
+  .player.selected {
+    border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent);
+    background: #eef4fc;
+  }
+  .player .pick { color: var(--accent); font-size: 0.72rem; margin-top: 0.2rem; visibility: hidden; }
+  .player:hover .pick, .player.selected .pick { visibility: visible; }
   .player img { width: 100%; height: 90px; object-fit: cover; border-radius: 6px; background: #ddd; }
   .player .name { font-weight: 600; margin-top: 0.4rem; font-size: 0.9rem; }
   .player .meta { color: var(--muted); font-size: 0.8rem; }
   .player .hint { color: var(--unsure); font-size: 0.72rem; margin-top: 0.2rem; }
+  .filterLine {
+    font-size: 0.82rem; color: var(--muted); margin: 0 0 0.6rem;
+  }
+  .filterLine .clearFilter {
+    color: var(--accent); cursor: pointer; user-select: none; text-decoration: underline;
+  }
 
   .clips { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 1rem; }
   .clip {
@@ -275,6 +289,7 @@
   <section id="clipsSection" class="hidden">
     <h2>3 · Confirm the clips that show your player</h2>
     <p class="empty" id="clipsHint">Click <strong>Keep</strong> or <strong>Deny</strong> on each clip, then confirm.</p>
+    <p class="filterLine hidden" id="filterLine"></p>
     <div id="clips" class="clips"></div>
     <div class="row">
       <button id="playAllBtn" class="secondary" disabled>▶ Play all</button>
@@ -302,7 +317,12 @@
 
 <script>
 const $ = (id) => document.getElementById(id);
-const state = { file: null, kept: new Set(), confirmedIndices: new Set() };
+// selectedPlayer is a roster {id, color} the user clicked to focus on; null = show all.
+// It is a PRESENCE-HINT filter (per-color motion share — same-colored players merge), not
+// verified attribution: it only narrows what you review, the Keep/Deny stays the filter.
+const state = {
+  file: null, kept: new Set(), confirmedIndices: new Set(), selectedPlayer: null,
+};
 
 // module-level object URL for the labeler video (revoked on reassign)
 let labelerObjectURL = null;
@@ -813,12 +833,12 @@ async function runJob(startPromise) {
 // ---- process (upload → detect + cut + players) ---------------------------
 $("processBtn").addEventListener("click", () => {
   if (!state.file) return;
-  setStatus("status", "uploading + running detect / cut / players…", "busy");
+  setStatus("status", "uploading + running detect / cut / players / associate…", "busy");
   const fd = new FormData();
   fd.append("video", state.file);
   if (state.timestampsFile) fd.append("timestamps_file", state.timestampsFile);
   else fd.append("timestamps", $("timestamps").value);
-  state.kept.clear(); state.confirmedIndices.clear();
+  state.kept.clear(); state.confirmedIndices.clear(); state.selectedPlayer = null;
   runJob(postForm("/api/upload", fd));
 });
 
@@ -835,7 +855,7 @@ $("autoLabelBtn").addEventListener("click", () => {
   const fd = new FormData();
   fd.append("video", state.file);
   fd.append("rim", `${rimBoxVid.x},${rimBoxVid.y},${rimBoxVid.w},${rimBoxVid.h}`);
-  state.kept.clear(); state.confirmedIndices.clear();
+  state.kept.clear(); state.confirmedIndices.clear(); state.selectedPlayer = null;
   runJob(postForm("/api/autolabel", fd));
 });
 
@@ -869,6 +889,7 @@ async function doReset(scope) {
     // both scopes wipe everything downstream of the video
     state.kept.clear();
     state.confirmedIndices.clear();
+    state.selectedPlayer = null;
     marks = [];
     renderMarks();
     $("timestamps").value = "";
@@ -920,41 +941,94 @@ function render(data) {
 
 function renderRoster(roster) {
   const sec = $("rosterSection"), gallery = $("gallery");
-  if (!roster || !roster.players || !roster.players.length) { sec.classList.add("hidden"); return; }
+  if (!roster || !roster.players || !roster.players.length) {
+    sec.classList.add("hidden");
+    state.selectedPlayer = null;  // no roster → no selection can stand
+    return;
+  }
   sec.classList.remove("hidden");
   gallery.innerHTML = "";
+  // A stale selection (e.g. after a re-upload built a different roster) is dropped.
+  if (state.selectedPlayer && !roster.players.some(p => p.id === state.selectedPlayer.id)) {
+    state.selectedPlayer = null;
+  }
   for (const p of roster.players) {
     const el = document.createElement("div");
     el.className = "player";
+    if (state.selectedPlayer && state.selectedPlayer.id === p.id) el.classList.add("selected");
     const thumb = (p.thumbnails && p.thumbnails[0]) ? "/media/" + p.thumbnails[0] : "";
+    const isSel = state.selectedPlayer && state.selectedPlayer.id === p.id;
     el.innerHTML =
       (thumb ? `<img src="${thumb}" alt="${p.id}">` : `<img alt="no thumbnail">`) +
       `<div class="name">${p.id} · ${p.color}</div>` +
       `<div class="meta">${Math.round((p.share || 0) * 100)}% of motion</div>` +
-      (p.hint ? `<div class="hint">${p.hint}</div>` : "");
+      (p.hint ? `<div class="hint">${p.hint}</div>` : "") +
+      `<div class="pick">${isSel ? "showing this player · click to clear" : "click to filter clips"}</div>`;
+    el.addEventListener("click", () => togglePlayer(p));
     gallery.appendChild(el);
   }
+}
+
+/** Toggle the roster filter: click a card to focus it, click the focused card to clear. */
+function togglePlayer(p) {
+  if (state.selectedPlayer && state.selectedPlayer.id === p.id) {
+    state.selectedPlayer = null;            // re-click the selected card → show all
+  } else {
+    state.selectedPlayer = { id: p.id, color: p.color };
+  }
+  // Re-render roster (highlight) + clips (filter) from the last snapshot.
+  renderRoster(lastSnapshot && lastSnapshot.roster);
+  renderClips(lastClips, lastConfirmed);
+}
+
+/** True when *clip* is associated with the selected player (presence hint). A clip with
+ *  no association data never matches a selection, so selecting a player hides it. */
+function clipMatchesSelected(clip) {
+  if (!state.selectedPlayer) return true;   // no filter → every clip shows
+  return Array.isArray(clip.players) && clip.players.includes(state.selectedPlayer.id);
 }
 
 function renderClips(clips, confirmed) {
   lastClips = clips;
   lastConfirmed = confirmed;
-  const sec = $("clipsSection"), container = $("clips");
+  const sec = $("clipsSection"), container = $("clips"), filterLine = $("filterLine");
   if (!clips.length && !confirmed.length) {
     sec.classList.add("hidden");
+    filterLine.classList.add("hidden");
     $("playAllBtn").disabled = true;
     return;
   }
   sec.classList.remove("hidden");
   container.innerHTML = "";
 
-  for (const clip of clips) container.appendChild(clipCard(clip, false));
-  for (const clip of confirmed) container.appendChild(clipCard(clip, true));
+  const shownReview = clips.filter(clipMatchesSelected);
+  const shownConfirmed = confirmed.filter(clipMatchesSelected);
+  for (const clip of shownReview) container.appendChild(clipCard(clip, false));
+  for (const clip of shownConfirmed) container.appendChild(clipCard(clip, true));
+
+  renderFilterLine(clips.length + confirmed.length, shownReview.length + shownConfirmed.length);
 
   $("confirmBtn").disabled = state.kept.size === 0;
   $("assembleBtn").disabled = confirmed.length === 0;
-  // Play-all reviews the non-confirmed (review) clips only.
-  $("playAllBtn").disabled = clips.length === 0;
+  // Play-all reviews the non-confirmed (review) clips, narrowed to the current filter.
+  $("playAllBtn").disabled = shownReview.length === 0;
+}
+
+/** Show "showing N of M for <player> · show all" when a player filter is active. */
+function renderFilterLine(total, shown) {
+  const line = $("filterLine");
+  if (!state.selectedPlayer) { line.classList.add("hidden"); line.innerHTML = ""; return; }
+  const who = `${state.selectedPlayer.id} · ${state.selectedPlayer.color}`;
+  line.classList.remove("hidden");
+  line.innerHTML =
+    `showing ${shown} of ${total} clips that likely show ${who} ` +
+    `(motion-share hint — not verified) · ` +
+    `<span class="clearFilter">show all</span>`;
+  line.querySelector(".clearFilter").addEventListener("click", () => {
+    state.selectedPlayer = null;
+    renderRoster(lastSnapshot && lastSnapshot.roster);
+    renderClips(lastClips, lastConfirmed);
+  });
 }
 
 function clipCard(clip, isConfirmed) {
@@ -1025,8 +1099,9 @@ function renderReviewClip() {
 }
 
 function openReview() {
-  // The REVIEW clips are the non-confirmed ones captured at last render.
-  reviewClips = lastClips.slice();
+  // The REVIEW clips are the non-confirmed ones captured at last render, narrowed to the
+  // currently-selected player so Play-all plays only that player's (hinted) clips.
+  reviewClips = lastClips.filter(clipMatchesSelected);
   if (!reviewClips.length) return;
   reviewIdx = 0;
   $("reviewMode").classList.remove("hidden");

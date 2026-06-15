@@ -238,10 +238,12 @@ def test_reset_workdir_clears_prior_state(tmp_path):
     (wd / "review").mkdir(parents=True)
     (wd / "review" / "clip_001.mp4").write_bytes(b"x")
     (wd / "candidates.json").write_text("{}")
+    (wd / "clip_players.json").write_text("{}")
     (wd / "reel.mp4").write_bytes(b"x")
     server._reset_workdir(wd)
     assert not (wd / "review").exists()
     assert not (wd / "candidates.json").exists()
+    assert not (wd / "clip_players.json").exists()  # the clip→player map is wiped too
     assert not (wd / "reel.mp4").exists()
     assert wd.exists()  # the workdir itself is kept
 
@@ -261,6 +263,106 @@ def test_snapshot_reflects_clips_and_ranking(tmp_path):
     assert first["verdict"] == "likely" and first["src"].endswith("clip_001_t8.0.mp4")
     assert "verdict" not in next(c for c in snap["clips"] if c["index"] == 2)
     assert snap["reel"] is None
+
+
+def test_snapshot_exposes_clip_player_association(tmp_path):
+    """The snapshot merges clip_players.json (IDEA-019) into each clip: associated roster
+    ids (``players``), per-color motion shares, and any exact attributed player. This is
+    the per-clip presence-HINT map the web roster-click filter matches on."""
+    wd = tmp_path / "wd"
+    (wd / "review").mkdir(parents=True)
+    (wd / "review" / "clip_001_t8.0.mp4").write_bytes(b"x")
+    (wd / "review" / "clip_002_t21.0.mp4").write_bytes(b"x")
+    (wd / "clip_players.json").write_text(json.dumps({
+        "version": 1,
+        "video": "game.mp4",
+        "roster": [{"id": "p01", "color": "red"}, {"id": "p02", "color": "blue"}],
+        "clips": [
+            {"index": 1, "t": 8.0, "color_shares": {"red": 0.6, "blue": 0.4},
+             "players": ["p01", "p02"], "attributed_player": "jersey-23"},
+            {"index": 2, "t": 21.0, "color_shares": {"red": 0.05, "blue": 0.95},
+             "players": ["p02"], "attributed_player": None},
+        ],
+    }))
+    snap = server.AppState(workdir=wd).snapshot()
+
+    first = next(c for c in snap["clips"] if c["index"] == 1)
+    assert first["players"] == ["p01", "p02"]
+    assert first["color_shares"] == {"red": 0.6, "blue": 0.4}
+    assert first["attributed_player"] == "jersey-23"
+
+    second = next(c for c in snap["clips"] if c["index"] == 2)
+    assert second["players"] == ["p02"]
+    # no exact attribution on clip 2 → the key is omitted (presence hint only)
+    assert "attributed_player" not in second
+
+
+def test_snapshot_without_association_omits_player_keys(tmp_path):
+    """No clip_players.json (associate not run / failed) → clips carry no ``players`` key,
+    so the client simply shows every clip (filter is a no-op)."""
+    wd = tmp_path / "wd"
+    (wd / "review").mkdir(parents=True)
+    (wd / "review" / "clip_001_t8.0.mp4").write_bytes(b"x")
+    snap = server.AppState(workdir=wd).snapshot()
+    assert "players" not in snap["clips"][0]
+
+
+def test_run_detect_pipeline_runs_associate(monkeypatch, tmp_path):
+    """The web worker runs the associate step after players, so the workdir gets a
+    clip→player map. We stub the four pipeline ops (no ffmpeg) and assert associate was
+    invoked with the same video + workdir, AFTER players built the roster."""
+    calls: list[str] = []
+
+    def fake_detect(video, detector, workdir, **kw):
+        calls.append("detect")
+        return [1, 2]
+
+    def fake_cut(video, workdir, **kw):
+        calls.append("cut")
+        return ["clip_001", "clip_002"]
+
+    def fake_players_scan(video, workdir, **kw):
+        calls.append("players")
+
+    def fake_associate(video, workdir):
+        calls.append("associate")
+        assert "players" in calls, "associate must run after the roster is built"
+        return {"clips": []}
+
+    monkeypatch.setattr(server.pipeline, "detect", fake_detect)
+    monkeypatch.setattr(server.pipeline, "cut", fake_cut)
+    monkeypatch.setattr(server.pipeline, "players_scan", fake_players_scan)
+    monkeypatch.setattr(server.pipeline, "associate", fake_associate)
+
+    state = server.AppState(workdir=tmp_path)
+    server._run_detect_pipeline(state, tmp_path / "game.mp4", "manual")
+    assert calls == ["detect", "cut", "players", "associate"]
+
+
+def test_run_detect_pipeline_skips_associate_when_no_roster(monkeypatch, tmp_path):
+    """If players_scan fails (e.g. no motion), the roster never exists — associate is
+    skipped rather than raising on a missing players.json. Both are optional hints."""
+    calls: list[str] = []
+
+    monkeypatch.setattr(server.pipeline, "detect",
+                        lambda *a, **k: (calls.append("detect"), [1])[1])
+    monkeypatch.setattr(server.pipeline, "cut",
+                        lambda *a, **k: (calls.append("cut"), ["c1"])[1])
+
+    def fail_players(video, workdir, **kw):
+        calls.append("players")
+        raise server.pipeline.PipelineError("no motion found")
+
+    def fake_associate(video, workdir):
+        calls.append("associate")
+
+    monkeypatch.setattr(server.pipeline, "players_scan", fail_players)
+    monkeypatch.setattr(server.pipeline, "associate", fake_associate)
+
+    state = server.AppState(workdir=tmp_path)
+    log = server._run_detect_pipeline(state, tmp_path / "game.mp4", "manual")
+    assert "associate" not in calls
+    assert any("players: skipped" in line for line in log)
 
 
 # ---------------------------------------------------------------------------
@@ -419,6 +521,38 @@ def test_full_flow_upload_confirm_assemble(live_server, players_video):
     assert snap["reel"] == "/reel"
     reel = client.get("/reel")
     assert reel.status == 200 and len(reel.read()) > 0
+
+
+def test_upload_associates_clips_to_players(live_server, players_video):
+    """End-to-end: the upload worker now also runs associate, so the done-snapshot exposes
+    a per-clip presence-hint map (``players``/``color_shares``) and the workdir holds
+    clip_players.json. Both 'players' move the whole game, so each clip should associate
+    with at least one roster id — this is the data the web roster-click filter matches on."""
+    client, httpd = live_server
+    body, content_type = _multipart([
+        ("timestamps", None, b"00:05, first\n00:12, second\n"),
+        ("video", "players.mp4", Path(players_video).read_bytes()),
+    ])
+    snap = _run_and_wait(client, "/api/upload", body, content_type)
+
+    # the associate artifact was written to the workdir
+    clip_players = httpd.state.workdir / "clip_players.json"
+    assert clip_players.exists(), "the worker must run associate → clip_players.json"
+    assoc = json.loads(clip_players.read_text())
+    assert assoc["clips"], "associate produced no clip rows"
+
+    # every clip in the snapshot carries the per-clip association (presence hint)
+    roster_ids = {p["id"] for p in snap["roster"]["players"]}
+    assert roster_ids, "expected a moving-color roster"
+    for clip in snap["clips"]:
+        assert "players" in clip, "snapshot clip is missing its association list"
+        assert "color_shares" in clip
+        # associated ids (if any) are real roster ids
+        assert set(clip["players"]) <= roster_ids
+    # at least one clip associates with a roster player (both boxes move continuously)
+    assert any(clip["players"] for clip in snap["clips"])
+    # and the associate phase was reported in the worker log
+    assert any("associated" in line for line in snap["log"])
 
 
 def test_progress_reports_phases(live_server, players_video):

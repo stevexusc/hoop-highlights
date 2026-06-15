@@ -10,9 +10,10 @@ Routes
 GET  /                 the single page (``index.html`` next to this module)
 GET  /api/state        JSON snapshot of the workdir pipeline state
 POST /api/upload       multipart: ``video`` file (+ optional ``timestamps`` text or
-                       ``timestamps_file``) → detect + cut + players, returns state
+                       ``timestamps_file``) → detect + cut + players + associate, returns
+                       state
 POST /api/autolabel    multipart: ``video`` file + ``rim`` ``x,y,w,h`` box → rim detector
-                       (no verify pass) detect + cut + players, returns state
+                       (no verify pass) detect + cut + players + associate, returns state
 POST /api/confirm      JSON ``{"keep": "1,3-5"}`` → pipeline.confirm, returns state
 POST /api/assemble     → pipeline.assemble → ``reel.mp4``, returns ``{"reel": ...}``
 POST /api/reset        JSON ``{"scope": "results"|"full"}`` → clear workdir; ``full`` also
@@ -140,12 +141,23 @@ class AppState:
         if ranking_path.exists():
             ranking = {e["index"]: e for e in json.loads(ranking_path.read_text())["events"]}
 
+        # clip→player association (IDEA-019). A PRESENCE HINT (per-roster-color motion
+        # share, same-colored players merge), not verified attribution — the client uses
+        # it only to filter/narrow review, never as ground-truth "who scored".
+        association: dict[int, dict] = {}
+        assoc_path = wd / "clip_players.json"
+        if assoc_path.exists():
+            with contextlib.suppress(json.JSONDecodeError, KeyError, OSError):
+                association = {
+                    c["index"]: c for c in json.loads(assoc_path.read_text())["clips"]
+                }
+
         clips = [
-            _clip_entry(p, "review", ranking)
+            _clip_entry(p, "review", ranking, association)
             for p in sorted((wd / "review").glob("clip_*.mp4"))
         ]
         confirmed = [
-            _clip_entry(p, "confirmed", ranking)
+            _clip_entry(p, "confirmed", ranking, association)
             for p in sorted((wd / "confirmed").glob("clip_*.mp4"))
         ]
         reel = wd / "reel.mp4"
@@ -163,7 +175,12 @@ def _clip_index(name: str) -> int:
     return int(name.split("_")[1])
 
 
-def _clip_entry(path: Path, where: str, ranking: dict[int, dict]) -> dict:
+def _clip_entry(
+    path: Path,
+    where: str,
+    ranking: dict[int, dict],
+    association: dict[int, dict] | None = None,
+) -> dict:
     index = _clip_index(path.name)
     entry = {
         "index": index,
@@ -174,6 +191,14 @@ def _clip_entry(path: Path, where: str, ranking: dict[int, dict]) -> dict:
     if rank:
         entry["verdict"] = rank["verdict"]
         entry["score"] = rank["score"]
+    # Per-clip presence hint: which roster ids are associated, plus the exact attributed
+    # player (when the input carried one). The client matches roster id/color on these.
+    assoc = (association or {}).get(index)
+    if assoc:
+        entry["players"] = list(assoc.get("players") or [])
+        entry["color_shares"] = assoc.get("color_shares") or {}
+        if assoc.get("attributed_player"):
+            entry["attributed_player"] = assoc["attributed_player"]
     return entry
 
 
@@ -483,14 +508,15 @@ def _run_detect_pipeline(
     progress_cb: Callable[[str, float], None] | None = None,
     **detect_options,
 ) -> list[str]:
-    """detect → cut → players for an already-saved video with *detector_name*.
+    """detect → cut → players → associate for an already-saved video with *detector_name*.
 
     The WORKER-thread body shared by both upload routes: the manual (`/api/upload`) and
     rim (`/api/autolabel`) flows differ only in which detector + options they pass in.
     *video_path* was already streamed to disk + validated on the request thread; the
     optional *progress_cb* is threaded into the slow ops so the bar reflects real work.
-    ``players`` failures (e.g. no motion on a synthetic clip) are non-fatal — the roster
-    is an optional hint, not a gate on confirming clips.
+    ``players`` and ``associate`` failures (e.g. no motion on a synthetic clip) are
+    non-fatal — the roster + clip→player map are optional review hints, not a gate on
+    confirming clips. ``associate`` runs only when ``players`` built a roster.
     """
     state.video = video_path
     log = log if log is not None else []
@@ -501,11 +527,24 @@ def _run_detect_pipeline(
     log.append(f"detected {len(events)} candidate event(s)")
     clips = _capture(log, pipeline.cut, video_path, state.workdir, progress_cb=progress_cb)
     log.append(f"cut {len(clips)} clip(s)")
+    roster_built = False
     try:
         _capture(log, pipeline.players_scan, video_path, state.workdir,
                  progress_cb=progress_cb)
+        roster_built = True
     except pipeline.PipelineError as exc:
         log.append(f"players: skipped ({exc})")
+    # associate needs the roster (players_scan) AND candidates (detect). It is a presence
+    # HINT used only to narrow review/Play-all — same as players, a failure is non-fatal.
+    if roster_built:
+        if progress_cb is not None:
+            progress_cb("associate", 0.0)
+        try:
+            _capture(log, pipeline.associate, video_path, state.workdir)
+        except pipeline.PipelineError as exc:
+            log.append(f"associate: skipped ({exc})")
+        if progress_cb is not None:
+            progress_cb("associate", 1.0)
     return log
 
 
@@ -977,7 +1016,7 @@ def _reset_workdir(workdir: Path) -> None:
     for name in ("review", "confirmed", "players"):
         shutil.rmtree(workdir / name, ignore_errors=True)
     for name in ("candidates.json", "clips.json", "players.json", "ranking.json",
-                 "review.html", "reel.mp4", "reel.concat.txt",
+                 "clip_players.json", "review.html", "reel.mp4", "reel.concat.txt",
                  "labels.csv", "timestamps.csv", "timestamps.json"):
         with contextlib.suppress(FileNotFoundError):
             (workdir / name).unlink()
