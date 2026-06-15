@@ -467,27 +467,92 @@ function isOrange(r, g, b) {
   return r >= 100 && r <= 235 && r > g && g > b && (r - b) >= 45;
 }
 
+// Cluster-localization tunables (canvas-relative fractions / px). First-cut values
+// from the IDEA-023 study; validated by eye on a real game (orange rim, glossy floor).
+const RIM_SCAN_FRAC = 0.55;     // only consider the upper 55% of the frame (hoop is up high)
+const RIM_MIN_CLUSTER = 6;      // ignore orange specks smaller than this many median px
+const RIM_MERGE_FRAC = 0.08;    // merge clusters whose centres are within 8% of width
+const RIM_PAD_X = 0.45;         // generous horizontal pad each side of the winning cluster
+const RIM_PAD_Y = 0.70;         // generous vertical pad (net hangs below, backboard above)
+
 /**
- * Bounding box of orange pixels in the UPPER 60% of the frame (canvas px),
- * or null if fewer than 6 orange pixels are found.
+ * Localize the hoop as the best ORANGE CLUSTER in the upper RIM_SCAN_FRAC of the median
+ * frame (canvas px), or null if none qualifies.
+ *
+ * Why not a single bbox of all orange (the old `orangeClusterBox`): a real gym has orange
+ * scattered across the glossy wood floor, court lines, and sometimes a second hoop, so one
+ * min/max bbox balloons to most of the frame and the +30% pad inflates it further — the
+ * "box is always huge" bug (IDEA-023). The temporal median already strips the moving ball
+ * and most reflections, leaving the rim as a compact connected arc plus a few stray specks.
+ * So: connected-components (4-connectivity) → merge nearby pieces (the rim fragments) →
+ * score each by size × an upper-centre spatial prior → take the winner. The prior lets the
+ * rim beat a larger-but-low floor reflection, and a distant second hoop scores low (small,
+ * off-centre). Returns the winner's tight bbox; the caller pads it generously.
  */
-function orangeClusterBox(pixels, w, h) {
-  const yMax = Math.floor(h * 0.6);
-  let minX = w, minY = h, maxX = -1, maxY = -1, count = 0;
-  for (let y = 0; y < yMax; y++) {
-    for (let x = 0; x < w; x++) {
-      const i = (y * w + x) * 4;
-      if (isOrange(pixels[i], pixels[i + 1], pixels[i + 2])) {
-        if (x < minX) minX = x;
-        if (y < minY) minY = y;
-        if (x > maxX) maxX = x;
-        if (y > maxY) maxY = y;
-        count++;
+function bestOrangeCluster(pixels, w, h) {
+  const yMax = Math.floor(h * RIM_SCAN_FRAC);
+  const seen = new Uint8Array(w * yMax);
+  const orangeAt = (x, y) => {
+    const i = (y * w + x) * 4;
+    return isOrange(pixels[i], pixels[i + 1], pixels[i + 2]);
+  };
+  // 1) connected components via iterative flood-fill (4-connectivity)
+  const clusters = [];
+  const stack = [];
+  for (let sy = 0; sy < yMax; sy++) {
+    for (let sx = 0; sx < w; sx++) {
+      if (seen[sy * w + sx] || !orangeAt(sx, sy)) continue;
+      let minX = sx, minY = sy, maxX = sx, maxY = sy, size = 0, sumX = 0, sumY = 0;
+      stack.length = 0;
+      stack.push(sx, sy);
+      seen[sy * w + sx] = 1;
+      while (stack.length) {
+        const y = stack.pop(), x = stack.pop();
+        size++; sumX += x; sumY += y;
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
+        const nbrs = [[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]];
+        for (const [nx, ny] of nbrs) {
+          if (nx < 0 || ny < 0 || nx >= w || ny >= yMax) continue;
+          const ni = ny * w + nx;
+          if (seen[ni] || !orangeAt(nx, ny)) continue;
+          seen[ni] = 1;
+          stack.push(nx, ny);
+        }
       }
+      clusters.push({ minX, minY, maxX, maxY, size, cx: sumX / size, cy: sumY / size });
     }
   }
-  if (count < 6) return null;
-  return { x: minX, y: minY, w: maxX - minX + 1, h: maxY - minY + 1 };
+  if (!clusters.length) return null;
+
+  // 2) merge clusters whose centres are close (the rim arc breaks into a few pieces)
+  const mergeDist = w * RIM_MERGE_FRAC;
+  const merged = [];
+  for (const c of clusters) {
+    const g = merged.find((m) => Math.hypot(m.cx - c.cx, m.cy - c.cy) <= mergeDist);
+    if (g) {
+      const size = g.size + c.size;
+      g.cx = (g.cx * g.size + c.cx * c.size) / size;
+      g.cy = (g.cy * g.size + c.cy * c.size) / size;
+      g.minX = Math.min(g.minX, c.minX); g.minY = Math.min(g.minY, c.minY);
+      g.maxX = Math.max(g.maxX, c.maxX); g.maxY = Math.max(g.maxY, c.maxY);
+      g.size = size;
+    } else {
+      merged.push({ ...c });
+    }
+  }
+
+  // 3) score size × upper-centre prior; pick the best cluster above the size floor
+  let best = null, bestScore = -1;
+  for (const g of merged) {
+    if (g.size < RIM_MIN_CLUSTER) continue;
+    const fy = 1 - g.cy / yMax;                          // 1 at top → 0 at scan-bottom
+    const fx = 1 - Math.abs(g.cx - w / 2) / (w / 2);     // 1 at centre → 0 at edges
+    const score = g.size * (0.6 + 0.4 * fy) * (0.5 + 0.5 * fx);
+    if (score > bestScore) { bestScore = score; best = g; }
+  }
+  if (!best) return null;
+  return { x: best.minX, y: best.minY, w: best.maxX - best.minX + 1, h: best.maxY - best.minY + 1 };
 }
 
 /** Resolve once the video has seeked to time t (seconds). */
@@ -499,10 +564,10 @@ function seekTo(video, t) {
 }
 
 /**
- * Sample RIM_SAMPLE_FRAMES evenly-spaced frames onto a downscaled canvas,
- * take their temporal median, find the persistent orange cluster (the hoop),
- * scale back to video px, pad 30% each side, clamp to the frame.
- * Returns a box in video px, or null if no cluster is found.
+ * Sample RIM_SAMPLE_FRAMES evenly-spaced frames onto a downscaled canvas, take their
+ * temporal median, pick the best orange CLUSTER (the hoop) via bestOrangeCluster, scale
+ * back to video px, pad generously around that winner, and clamp to the frame.
+ * Returns a box in video px, or null if no cluster qualifies (caller → defaultRimBox).
  */
 async function autoDetectRimBox(video) {
   if (!isFinite(video.duration)) return null;
@@ -519,15 +584,17 @@ async function autoDetectRimBox(video) {
     frames.push(ctx.getImageData(0, 0, cw, ch).data.slice());
   }
   const med = medianFrame(frames);
-  const box = orangeClusterBox(med, cw, ch);
+  const box = bestOrangeCluster(med, cw, ch);
   if (!box) return null;
   // canvas px → video px
   const vx = box.x / scale, vy = box.y / scale;
   const vw = box.w / scale, vh = box.h / scale;
-  // pad 30% on each side
+  // Pad generously around the WINNING cluster only (not a blanket pad on a multi-cluster
+  // bbox — that was the ballooning bug). The median washes out all but the most saturated
+  // rim px, so the raw cluster box is tight; the pad restores net + backboard context.
   const padded = {
-    x: vx - vw * 0.3, y: vy - vh * 0.3,
-    w: vw * 1.6, h: vh * 1.6,
+    x: vx - vw * RIM_PAD_X, y: vy - vh * RIM_PAD_Y,
+    w: vw * (1 + 2 * RIM_PAD_X), h: vh * (1 + 2 * RIM_PAD_Y),
   };
   return clampBox(padded, video.videoWidth, video.videoHeight);
 }
