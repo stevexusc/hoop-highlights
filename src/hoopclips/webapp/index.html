@@ -471,9 +471,11 @@ function isOrange(r, g, b) {
 // from the IDEA-023 study; validated by eye on a real game (orange rim, glossy floor).
 const RIM_SCAN_FRAC = 0.55;     // only consider the upper 55% of the frame (hoop is up high)
 const RIM_MIN_CLUSTER = 6;      // ignore orange specks smaller than this many median px
-const RIM_MERGE_FRAC = 0.08;    // merge clusters whose centres are within 8% of width
-const RIM_PAD_X = 0.45;         // generous horizontal pad each side of the winning cluster
-const RIM_PAD_Y = 0.70;         // generous vertical pad (net hangs below, backboard above)
+const RIM_MERGE_FRAC = 0.05;    // merge clusters whose centres are within 5% of width (was 0.08 —
+                                // 8% let the rim absorb distant tan clusters like the window blinds)
+const RIM_PAD_X = 0.20;         // horizontal pad each side of the winning cluster (was 0.45 — the
+                                // generous pad ballooned the box past the rim onto the backboard/wall)
+const RIM_PAD_Y = 0.45;         // vertical pad each side (net hangs below the rim; was 0.70)
 
 /**
  * Localize the hoop as the best ORANGE CLUSTER in the upper RIM_SCAN_FRAC of the median
