@@ -46,6 +46,15 @@ VENUE_ENV = "HOOPCLIPS_VENUE"
 DEFAULT_FRAMES = 3
 DEFAULT_WIDTH = 320
 FRAME_OFFSETS = (-0.3, 0.0, 0.3)
+# Rim-detected events fire ~0.9 s BEFORE the ball goes through the hoop (the rim spike LEADS
+# the make — see rim.py / pipeline.py AUTO_PADDING; the IDEA-001/026 lead-time). Sampling at
+# offset 0 captures the ball still mid-flight, so make/non_make crops look identical and a
+# detector can't learn the outcome (IDEA-034 measured ROC-AUC ~0.54 on the mistimed crops;
+# re-sampling at the make moment recovered it to ~0.84). So rim-source events sample a window
+# centred on the make (~+0.9 s); manual marks land on the make already → keep offset 0.
+RIM_FRAME_OFFSETS = (0.5, 0.9, 1.3)
+# Detector sources whose spike LEADS the make (mirror pipeline._AUTO_SOURCES).
+_LEAD_SOURCES = frozenset({"rim"})
 
 
 # ---------------------------------------------------------------------------
@@ -149,7 +158,6 @@ def capture(
     # Build new manifest rows
     # ------------------------------------------------------------------
     new_rows: list[dict[str, Any]] = []
-    offsets = FRAME_OFFSETS[:frames]
     resolved_venue = venue if venue is not None else os.environ.get(VENUE_ENV)
 
     for clip_path, label, counted in all_clips:
@@ -165,6 +173,9 @@ def capture(
             continue
 
         event_offset = event.t - clip_meta["start"]
+        # Sample at the make moment: rim-source spikes lead the make by ~0.9 s, so those
+        # events use the +0.9 s-centred window; manual marks land on the make → offset 0.
+        offsets = (RIM_FRAME_OFFSETS if event.source in _LEAD_SOURCES else FRAME_OFFSETS)[:frames]
         frame_paths: list[str] = []
 
         clip_stem = clip_path.stem

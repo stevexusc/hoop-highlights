@@ -247,6 +247,43 @@ def test_capture_shooters_override_player(tmp_path, monkeypatch) -> None:
     assert by_index[2]["player"] == "35"   # shooter fills a clip the event left unattributed
 
 
+def test_capture_rim_source_samples_make_window(tmp_path, monkeypatch) -> None:
+    """IDEA-034 capture-timing fix: rim-source events (the spike LEADS the make by ~0.9 s)
+    sample the +0.9 s-centred window so the crops actually contain the ball-through-net;
+    manual marks land on the make already → keep the offset-0 window."""
+    import hoopclips.ffmpeg as ffmpeg_mod
+    from hoopclips import dataset
+
+    calls: list[tuple[str, float]] = []
+
+    def _rec(video, t, width, out) -> None:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"\x00")
+        calls.append((out.parent.name, round(float(t), 4)))
+
+    monkeypatch.setattr(ffmpeg_mod, "save_frame", _rec)
+
+    wd = _build_workdir(tmp_path)
+    save_events(
+        [
+            CandidateEvent(t=2.0, source="rim", note="auto"),       # clip_001 — spike leads make
+            CandidateEvent(t=5.0, source="manual", note="marked"),  # clip_002 — mark is the make
+        ],
+        wd / "candidates.json",
+        video={"name": "g.mp4", "size": 111, "mtime_ns": 222},
+    )
+
+    dataset.capture(wd, dataset_root=tmp_path / "ds")
+
+    by_clip: dict[str, list[float]] = {}
+    for stem, t in calls:
+        by_clip.setdefault(stem, []).append(t)
+    # clip_001 (rim, event_offset 2.0) → make window 2.0 + (0.5, 0.9, 1.3)
+    assert sorted(by_clip["clip_001_t2.0"]) == [2.5, 2.9, 3.3]
+    # clip_002 (manual, event_offset 5.0) → centred on the mark 5.0 + (-0.3, 0.0, 0.3)
+    assert sorted(by_clip["clip_002_t5.0"]) == [4.7, 5.0, 5.3]
+
+
 def test_capture_skips_stale_clip(tmp_path, monkeypatch) -> None:
     """A confirmed clip with no matching event/clip-meta is skipped gracefully."""
     _stub_save_frame(monkeypatch)
