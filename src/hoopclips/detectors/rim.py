@@ -187,6 +187,16 @@ class RimDetector:
                           f"an Ollama vision model enables the check)")
             except ImportError:
                 pass  # local_vlm not yet available — detection proceeds unverified
+
+        # Optional stage three (OFF by default): a pure-stdlib classical orange-ball
+        # make/non_make re-score (IDEA-035). No ML deps, no network — a hardcoded
+        # logistic over 4 orange-pixel features in the rim ROI. Opt in with
+        # classical=True; it re-scores each candidate's confidence + note. Recall-safe:
+        # it flags non_makes for review rather than dropping them.
+        if events and options.get("classical", False):
+            from hoopclips.detectors import classical_make
+            events = classical_make.verify_events(video, events, box, duration,
+                                                  (width, height))
         return events
 
     def scan_timeline(
