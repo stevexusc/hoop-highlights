@@ -35,7 +35,7 @@ import re
 import shutil
 import threading
 import webbrowser
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -54,6 +54,20 @@ INDEX_HTML = HERE / "index.html"
 # in the upload handlers). This only rejects a wildly oversized Content-Length up front.
 MAX_UPLOAD_BYTES = 64 * 1024 * 1024 * 1024  # 64 GiB
 _VIDEO_SUFFIXES = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi"}
+
+# The ordered phase sequence each job walks through, used to drive the per-job step
+# counter the UI shows ("Cutting clips… (2/3)"). The worker for each route emits these
+# phase labels in this order via ``progress_cb`` → ``set_progress``; the counter is
+# derived from the active phase's position, so adding a phase here (and emitting it from
+# the pipeline) is all it takes to update the "(N/M)" — no hardcoded "/3" anywhere.
+# Keep these in step with the phase labels the matching pipeline ops report:
+#   manual detect → "detect", rim scan → "scan", cut → "cut",
+#   players_scan → "players", assemble → "assemble".
+_JOB_PHASES = {
+    "upload": ("detect", "cut", "players"),     # manual detector: detect → cut → players
+    "autolabel": ("scan", "cut", "players"),    # rim detector: scan → cut → players
+    "assemble": ("assemble",),                  # single step
+}
 
 
 class WebError(Exception):
@@ -84,17 +98,28 @@ class AppState:
     done: bool = False
     error: str | None = None
     result_snapshot: dict | None = None
+    # The ordered phase sequence the running job will walk through (e.g.
+    # ["detect", "cut", "players"]). The worker declares it at ``start_job`` time; the
+    # current step number is derived from the active phase's position in this list, so
+    # the "(N/M)" counter the client renders is DYNAMIC — adding a phase to a job's
+    # sequence (e.g. a future "transcode" step) updates both N and M with no further
+    # change here or in the client.
+    phases: tuple[str, ...] = ()
 
-    def start_job(self, name: str) -> None:
-        """Begin a job named *name*, or raise 409 if one is already running.
+    def start_job(self, name: str, phases: "Sequence[str] | None" = None) -> None:
+        """Begin a job named *name* walking *phases* in order, or raise 409 if one is
+        already running.
 
-        Resets the progress record. A job is "running" while ``job`` is set and not yet
+        Resets the progress record. *phases* is the ordered phase sequence this job will
+        emit (used to derive the per-job step counter); pass ``None`` for a job with no
+        meaningful multi-step sequence. A job is "running" while ``job`` is set and not yet
         ``done``; a finished job (done=True) does not block the next one.
         """
         with self.lock:
             if self.job is not None and not self.done:
                 raise WebError(HTTPStatus.CONFLICT, "a job is already running")
             self.job = name
+            self.phases = tuple(phases or ())
             self.phase = ""
             self.percent = 0
             self.done = False
@@ -107,6 +132,18 @@ class AppState:
             self.phase = phase
             self.percent = int(max(0.0, min(1.0, fraction)) * 100)
 
+    def _step_view(self) -> tuple[int | None, int | None]:
+        """Derive (step, steps) from the current phase's position in ``phases``.
+
+        Must be called with ``lock`` held. ``steps`` is the length of the declared phase
+        sequence; ``step`` is the 1-based index of the active ``phase`` within it. Returns
+        ``(None, None)`` when the job declared no sequence or the active phase isn't part
+        of it (so the client simply omits the counter)."""
+        steps = len(self.phases)
+        if steps == 0 or self.phase not in self.phases:
+            return None, steps or None
+        return self.phases.index(self.phase) + 1, steps
+
     def finish_job(self, error: str | None = None, snapshot: dict | None = None) -> None:
         """Mark the running job complete, carrying either an error or a result snapshot."""
         with self.lock:
@@ -115,13 +152,20 @@ class AppState:
             self.result_snapshot = snapshot
 
     def progress_view(self) -> dict:
-        """A JSON-safe view of the progress record for GET /api/progress."""
+        """A JSON-safe view of the progress record for GET /api/progress.
+
+        ``step``/``steps`` describe progress through the job's phase sequence (e.g. 2/3
+        while cutting in a detect→cut→players job); both are ``null`` for a single-step or
+        sequence-less job, and the client omits the "(N/M)" counter then."""
         with self.lock:
+            step, steps = self._step_view()
             return {
                 "running": self.job is not None and not self.done,
                 "job": self.job,
                 "phase": self.phase,
                 "percent": self.percent,
+                "step": step,
+                "steps": steps,
                 "done": self.done,
                 "error": self.error,
                 "snapshot": self.result_snapshot,
@@ -675,7 +719,7 @@ class Handler(BaseHTTPRequestHandler):
 
         # Reserve the single job slot first (→ 409 if busy) so we don't clobber a running
         # job's workdir; if any request-thread validation below fails, release it again.
-        self.state.start_job("upload")
+        self.state.start_job("upload", _JOB_PHASES["upload"])
         try:
             workdir = self.state.workdir
             with self.state.lock:
@@ -724,7 +768,7 @@ class Handler(BaseHTTPRequestHandler):
         if content_length > MAX_UPLOAD_BYTES:
             raise WebError(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "upload too large")
 
-        self.state.start_job("autolabel")
+        self.state.start_job("autolabel", _JOB_PHASES["autolabel"])
         try:
             workdir = self.state.workdir
             with self.state.lock:
@@ -768,7 +812,7 @@ class Handler(BaseHTTPRequestHandler):
         keep-alive stays in sync. Progress is threaded from ``pipeline.assemble``.
         """
         self._drain_request_body()
-        self.state.start_job("assemble")
+        self.state.start_job("assemble", _JOB_PHASES["assemble"])
         out = self.state.workdir / "reel.mp4"
 
         def body() -> tuple[dict, list[str]]:
