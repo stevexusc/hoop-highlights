@@ -294,6 +294,9 @@
     </div>
 
     <div class="row">
+      <button id="confirmRimBtn" class="hidden">Confirm rim</button>
+    </div>
+    <div class="row">
       <button id="autoLabelBtn" disabled>Auto-label (find makes)</button>
     </div>
 
@@ -376,6 +379,11 @@ let multiActive = false;
 let queueRunning = false;
 let sessionRosters = {};   // session_id → roster (for the per-clip filter + 1–5 selector)
 let nextSessionN = 1;
+// Rim walk-through: before the queue runs, the user sets each video's rim box one-by-one
+// (the labeler seeks to ~15% of each video and auto-detects a box to adjust). After the last
+// "Confirm rim", the queue auto-starts. rimWalkIndex is the video currently being set.
+let rimWalkActive = false;
+let rimWalkIndex = 0;
 
 /** Composite per-clip key: "<session>:<index>" in multi-video mode, plain "<index>" for the
  *  legacy single-video flow (clips then carry no session_id, so behaviour is unchanged). */
@@ -834,26 +842,95 @@ function enterQueueMode(vids) {
     status: "pending", percent: 0, phaseLabel: "", error: "", rim: null,
   }));
   if (multiActive) {
-    queue.push(...items);                 // add more videos to the existing queue
-  } else {
-    queue = items;
-    multiActive = true;
-    handleDroppedFile(vids[0]);           // load the first video into the labeler for the box
+    // Adding videos to an already-active queue: they use the dequeue-time rim fallback (the
+    // last confirmed box) rather than re-opening the walk-through mid-run.
+    queue.push(...items);
+    $("queueSection").classList.remove("hidden");
+    renderQueue();
+    setStatus("status", `added ${items.length} video(s) — they'll use the last rim box.`);
+    return;
   }
-  refreshAutoLabelBtn();                   // these now keep the single-video buttons disabled
+  queue = items;
+  multiActive = true;
+  refreshAutoLabelBtn();   // keep the single-video buttons disabled in queue mode
   refreshProcessBtn();
   $("queueSection").classList.remove("hidden");
   renderQueue();
-  setStatus("status",
-    `${queue.length} video(s) queued — adjust the rim box on the first, then Start.`);
+  startRimWalkthrough();   // set each video's rim box one-by-one, then auto-start the queue
 }
+
+// ---- rim walk-through (set each video's rim box BEFORE the queue runs) -----
+function startRimWalkthrough() {
+  rimWalkActive = true;
+  rimWalkIndex = 0;
+  $("labelerPanel").classList.remove("hidden");
+  $("labelerToggle").classList.add("hidden");   // no manual-label toggle during the walk-through
+  renderQueue();   // re-render now rimWalkActive is true → Start stays disabled until rims done
+  loadRimWalkVideo(0);
+}
+
+/** Load queue[i] into the labeler, seek to ~15% of its duration, auto-detect a rim box to
+ *  adjust, and show the "Confirm rim (i/N)" button. The objectURL token guards fast re-entry. */
+function loadRimWalkVideo(i) {
+  const item = queue[i];
+  const vid = $("labelVideo");
+  if (labelerObjectURL) { URL.revokeObjectURL(labelerObjectURL); labelerObjectURL = null; }
+  labelerObjectURL = URL.createObjectURL(item.file);
+  const token = labelerObjectURL;
+  rimBoxVid = null; renderRimBox();
+  const btn = $("confirmRimBtn");
+  btn.classList.remove("hidden");
+  btn.disabled = true;
+  btn.textContent = `Confirm rim (${i + 1} / ${queue.length})`;
+  $("labelerError").classList.add("hidden");
+  setStatus("status", `set the rim for "${item.name}" (${i + 1}/${queue.length})…`, "busy");
+  vid.src = labelerObjectURL;
+  vid.addEventListener("loadeddata", async () => {
+    if (labelerObjectURL !== token) return;            // a newer load owns the labeler now
+    const dur = (vid.duration && isFinite(vid.duration)) ? vid.duration : 0;
+    await seekTo(vid, dur * 0.15);                      // show a representative ~15% frame
+    if (labelerObjectURL !== token) return;
+    const box = await autoDetectRimBox(vid).catch(() => null);
+    if (labelerObjectURL !== token) return;
+    await seekTo(vid, dur * 0.15);                      // autoDetect scrubs — restore the frame
+    setRimBox(box || defaultRimBox(vid.videoWidth, vid.videoHeight));
+    btn.disabled = false;
+    setStatus("status", box
+      ? `hoop auto-detected for "${item.name}" — drag to adjust, then Confirm rim.`
+      : `draw the rim over the hoop for "${item.name}", then Confirm rim.`);
+  }, { once: true });
+}
+
+/** Save the current box (unless skipping) to this video and advance; after the last video,
+ *  the walk-through ends and the queue auto-starts. */
+function advanceRimWalk(saveBox) {
+  if (!rimWalkActive) return;
+  if (saveBox && rimBoxVid) queue[rimWalkIndex].rim = { ...rimBoxVid };
+  // If skipped (e.g. a video that won't preview), rim stays null → startQueue's dequeue
+  // fallback gives it the last confirmed box.
+  rimWalkIndex++;
+  if (rimWalkIndex < queue.length) {
+    loadRimWalkVideo(rimWalkIndex);
+    renderQueue();
+  } else {
+    rimWalkActive = false;
+    $("confirmRimBtn").classList.add("hidden");
+    renderQueue();
+    startQueue();   // every queued video now has its own confirmed rim box
+  }
+}
+
+$("confirmRimBtn").addEventListener("click", () => advanceRimWalk(true));
 
 function renderQueue() {
   const list = $("queueList");
   if (!list) return;
-  list.innerHTML = queue.map(item => {
+  list.innerHTML = queue.map((item, idx) => {
+    const pendingLabel = rimWalkActive
+      ? (item.rim ? "rim set" : idx === rimWalkIndex ? "← set rim now" : "rim pending")
+      : "queued";
     const labels = {
-      pending: "queued",
+      pending: pendingLabel,
       running: `running ${item.percent || 0}%` + (item.phaseLabel ? ` · ${item.phaseLabel}` : ""),
       done: "✓ done", failed: "✗ failed",
     };
@@ -862,7 +939,8 @@ function renderQueue() {
            `<span class="qstatus ${item.status}">${labels[item.status] || item.status}${err}</span></div>`;
   }).join("");
   const startBtn = $("startQueueBtn");
-  if (startBtn) startBtn.disabled = queueRunning || !queue.some(i => i.status === "pending");
+  // No manual Start during the walk-through (it auto-starts after the last rim is confirmed).
+  if (startBtn) startBtn.disabled = queueRunning || rimWalkActive || !queue.some(i => i.status === "pending");
 }
 
 /** Poll GET /api/progress until the current job finishes; onTick(p) runs each poll.
@@ -1032,6 +1110,14 @@ speedBtns.forEach(btn => {
 
 // ---- labeler video error fallback --------------------------------------------
 $("labelVideo").addEventListener("error", () => {
+  if (rimWalkActive) {
+    // A queued video that can't preview in the browser: skip its manual rim (it falls back
+    // to the last confirmed box) and move on so the walk-through never gets stuck.
+    const item = queue[rimWalkIndex];
+    setStatus("status", `couldn't preview "${item ? item.name : ""}" — it'll use the last rim box.`, "error");
+    advanceRimWalk(false);
+    return;
+  }
   $("labelerPanel").classList.add("hidden");
   $("labelerToggle").classList.add("hidden");
   const errEl = $("labelerError");
@@ -1222,9 +1308,12 @@ async function doReset(scope) {
     queue = [];
     multiActive = false;
     queueRunning = false;
+    rimWalkActive = false;
+    rimWalkIndex = 0;
     sessionRosters = {};
     nextSessionN = 1;
     $("queueSection").classList.add("hidden");
+    $("confirmRimBtn").classList.add("hidden");
     renderQueue();
     render(data);  // empty clips/roster/reel → those sections hide themselves
     if (scope === "full") {
