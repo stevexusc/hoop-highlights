@@ -804,3 +804,87 @@ def test_reset_rejects_unknown_scope(live_server):
     with pytest.raises(urllib.error.HTTPError) as excinfo:
         client.post_json("/api/reset", {"scope": "bogus"})
     assert excinfo.value.code == HTTPStatus.BAD_REQUEST
+
+
+# ---------------------------------------------------------------------------
+# Multi-video sessions (queue / combined review / combined reel)
+# ---------------------------------------------------------------------------
+
+def test_autolabel_into_session_and_combined_view(
+    live_server, rim_make_video, rim_fixture_spec
+):
+    """Auto-label into a named session: clips carry a session-prefixed media src, the
+    combined /api/sessions view lists the session, the legacy /api/state stays empty, and
+    the media is fetchable at the prefixed path."""
+    client, _ = live_server
+    body, content_type = _multipart([
+        ("rim", None, rim_fixture_spec.encode()),
+        ("video", "game_a.mp4", Path(rim_make_video).read_bytes()),
+    ])
+    snap = _run_and_wait(client, "/api/autolabel?session=s1", body, content_type)
+    assert snap["session_id"] == "s1"
+    assert snap["video"] == "game_a.mp4"
+    assert len(snap["clips"]) == 2
+    assert all(c["src"].startswith("/media/sessions/s1/") for c in snap["clips"])
+
+    sessions = json.loads(client.get("/api/sessions").read())
+    assert [s["session_id"] for s in sessions["sessions"]] == ["s1"]
+    assert sessions["sessions"][0]["video"] == "game_a.mp4"
+    assert len(sessions["sessions"][0]["clips"]) == 2
+    assert sessions["reel"] is None
+
+    # the legacy single-session endpoint is untouched (still the empty root workdir)
+    root = json.loads(client.get("/api/state").read())
+    assert root["clips"] == []
+
+    # media resolves under the session workdir
+    assert client.get(snap["clips"][0]["src"]).status == 200
+
+
+def test_two_sessions_accumulate_then_one_combined_reel(
+    live_server, rim_make_video, rim_fixture_spec
+):
+    """Two videos auto-labelled into s1+s2, each confirmed, then a single combined reel
+    assembled from confirmed clips across both sessions."""
+    client, _ = live_server
+    vid = Path(rim_make_video).read_bytes()
+    for sid in ("s1", "s2"):
+        body, content_type = _multipart([
+            ("rim", None, rim_fixture_spec.encode()),
+            ("video", f"{sid}.mp4", vid),
+        ])
+        snap = _run_and_wait(client, f"/api/autolabel?session={sid}", body, content_type)
+        assert len(snap["clips"]) == 2
+        client.post_json(f"/api/confirm?session={sid}", {"keep": "1,2"}).read()
+
+    sessions = json.loads(client.get("/api/sessions").read())
+    assert [s["session_id"] for s in sessions["sessions"]] == ["s1", "s2"]
+    assert all(len(s["confirmed"]) == 2 for s in sessions["sessions"])
+
+    started = json.loads(client.post_json("/api/assemble_combined", {}).read())
+    assert started["started"] is True
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        progress = json.loads(client.get("/api/progress").read())
+        if progress["done"]:
+            break
+        time.sleep(0.1)
+    else:
+        raise AssertionError("combined assemble did not finish")
+    assert progress["error"] is None
+    assert progress["snapshot"]["reel"] == "/reel"
+    assert client.get("/reel").status == 200
+    assert json.loads(client.get("/api/sessions").read())["reel"] == "/reel"
+
+
+def test_reset_clears_all_sessions(live_server, rim_make_video, rim_fixture_spec):
+    """POST /api/reset wipes every per-video session, not just the root workdir."""
+    client, _ = live_server
+    body, content_type = _multipart([
+        ("rim", None, rim_fixture_spec.encode()),
+        ("video", "game_a.mp4", Path(rim_make_video).read_bytes()),
+    ])
+    _run_and_wait(client, "/api/autolabel?session=s1", body, content_type)
+    assert len(json.loads(client.get("/api/sessions").read())["sessions"]) == 1
+    client.post_json("/api/reset", {"scope": "full"}).read()
+    assert json.loads(client.get("/api/sessions").read())["sessions"] == []

@@ -44,7 +44,7 @@ from dataclasses import dataclass, field
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from hoopclips import doctor, pipeline, players
 from hoopclips.detectors import DetectorError
@@ -176,54 +176,10 @@ class AppState:
             }
 
     def snapshot(self) -> dict:
-        """A JSON-safe view of the current pipeline state, read off the workdir."""
-        wd = self.workdir
-        roster = None
-        roster_path = wd / "players.json"
-        if roster_path.exists():
-            roster = json.loads(roster_path.read_text())
-
-        ranking: dict[int, dict] = {}
-        ranking_path = wd / "ranking.json"
-        if ranking_path.exists():
-            ranking = {e["index"]: e for e in json.loads(ranking_path.read_text())["events"]}
-
-        # clip→player association (IDEA-019). A PRESENCE HINT (per-roster-color motion
-        # share, same-colored players merge), not verified attribution — the client uses
-        # it only to filter/narrow review, never as ground-truth "who scored".
-        association: dict[int, dict] = {}
-        assoc_path = wd / "clip_players.json"
-        if assoc_path.exists():
-            with contextlib.suppress(json.JSONDecodeError, KeyError, OSError):
-                association = {
-                    c["index"]: c for c in json.loads(assoc_path.read_text())["clips"]
-                }
-
-        clips = [
-            _clip_entry(p, "review", ranking, association)
-            for p in sorted((wd / "review").glob("clip_*.mp4"))
-        ]
-        confirmed = [
-            _clip_entry(p, "confirmed", ranking, association)
-            for p in sorted((wd / "confirmed").glob("clip_*.mp4"))
-        ]
-        # The third bucket: pre-game/warmup makes set aside via the "Not counted" action —
-        # out of the reel, captured as make+counted:false (never non_make). Surface it so a
-        # reload reflects the third state.
-        uncounted = [
-            _clip_entry(p, "uncounted", ranking)
-            for p in sorted((wd / "uncounted").glob("clip_*.mp4"))
-        ]
-        reel = wd / "reel.mp4"
-        return {
-            "workdir": str(wd),
-            "video": self.video.name if self.video else None,
-            "roster": roster,
-            "clips": clips,
-            "confirmed": confirmed,
-            "uncounted": uncounted,
-            "reel": "/reel" if reel.exists() else None,
-        }
+        """A JSON-safe view of the current (root) pipeline state, read off the workdir."""
+        return build_snapshot(
+            self.workdir, video_name=self.video.name if self.video else None
+        )
 
 
 def _clip_index(name: str) -> int:
@@ -235,12 +191,13 @@ def _clip_entry(
     where: str,
     ranking: dict[int, dict],
     association: dict[int, dict] | None = None,
+    media_base: str = "/media",
 ) -> dict:
     index = _clip_index(path.name)
     entry = {
         "index": index,
         "name": path.name,
-        "src": f"/media/{where}/{path.name}",
+        "src": f"{media_base}/{where}/{path.name}",
     }
     rank = ranking.get(index)
     if rank:
@@ -255,6 +212,72 @@ def _clip_entry(
         if assoc.get("attributed_player"):
             entry["attributed_player"] = assoc["attributed_player"]
     return entry
+
+
+def build_snapshot(
+    workdir: Path,
+    *,
+    video_name: str | None = None,
+    media_base: str = "/media",
+) -> dict:
+    """A JSON-safe view of one workdir's pipeline state (clips, roster, reel).
+
+    ``media_base`` prefixes each clip's ``src`` — ``/media`` for the legacy root workdir,
+    ``/media/sessions/<id>`` for a per-video session so the browser fetches the right file.
+    ``video_name`` is the source filename; when omitted it is read from ``source.txt`` (the
+    multi-session uploads write it there). This is the single source of snapshot shape for
+    both the root session and per-video sessions."""
+    wd = Path(workdir)
+    if video_name is None:
+        with contextlib.suppress(OSError):
+            video_name = (wd / "source.txt").read_text().strip() or None
+
+    roster = None
+    roster_path = wd / "players.json"
+    if roster_path.exists():
+        roster = json.loads(roster_path.read_text())
+
+    ranking: dict[int, dict] = {}
+    ranking_path = wd / "ranking.json"
+    if ranking_path.exists():
+        ranking = {e["index"]: e for e in json.loads(ranking_path.read_text())["events"]}
+
+    # clip→player association (IDEA-019). A PRESENCE HINT (per-roster-color motion share,
+    # same-colored players merge), not verified attribution — the client uses it only to
+    # filter/narrow review, never as ground-truth "who scored".
+    association: dict[int, dict] = {}
+    assoc_path = wd / "clip_players.json"
+    if assoc_path.exists():
+        with contextlib.suppress(json.JSONDecodeError, KeyError, OSError):
+            association = {
+                c["index"]: c for c in json.loads(assoc_path.read_text())["clips"]
+            }
+
+    clips = [
+        _clip_entry(p, "review", ranking, association, media_base)
+        for p in sorted((wd / "review").glob("clip_*.mp4"))
+    ]
+    confirmed = [
+        _clip_entry(p, "confirmed", ranking, association, media_base)
+        for p in sorted((wd / "confirmed").glob("clip_*.mp4"))
+    ]
+    # The third bucket: pre-game/warmup makes set aside via the "Not counted" action — out
+    # of the reel, captured as make+counted:false (never non_make). Surface it so a reload
+    # reflects the third state.
+    uncounted = [
+        _clip_entry(p, "uncounted", ranking, None, media_base)
+        for p in sorted((wd / "uncounted").glob("clip_*.mp4"))
+    ]
+    reel = wd / "reel.mp4"
+    return {
+        "workdir": str(wd),
+        "video": video_name,
+        "roster": roster,
+        "clips": clips,
+        "confirmed": confirmed,
+        "uncounted": uncounted,
+        "reel": "/reel" if reel.exists() else None,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -559,6 +582,7 @@ def _run_detect_pipeline(
     video_path: Path,
     detector_name: str,
     *,
+    workdir: Path | None = None,
     log: list[str] | None = None,
     progress_cb: Callable[[str, float], None] | None = None,
     **detect_options,
@@ -578,20 +602,21 @@ def _run_detect_pipeline(
     The split lives in :func:`pipeline.padding_for_source` and is passed to ``cut`` as args
     — there is no per-detector dict inside ``cut`` (IDEA-017).
     """
+    wd = Path(workdir) if workdir is not None else state.workdir
     state.video = video_path
     log = log if log is not None else []
     events = _capture(
-        log, pipeline.detect, video_path, detector_name, state.workdir,
+        log, pipeline.detect, video_path, detector_name, wd,
         progress_cb=progress_cb, **detect_options,
     )
     log.append(f"detected {len(events)} candidate event(s)")
     pre, post = pipeline.padding_for_source(detector_name)
-    clips = _capture(log, pipeline.cut, video_path, state.workdir,
+    clips = _capture(log, pipeline.cut, video_path, wd,
                      pre=pre, post=post, progress_cb=progress_cb)
     log.append(f"cut {len(clips)} clip(s)")
     roster_built = False
     try:
-        _capture(log, pipeline.players_scan, video_path, state.workdir,
+        _capture(log, pipeline.players_scan, video_path, wd,
                  progress_cb=progress_cb)
         roster_built = True
     except pipeline.PipelineError as exc:
@@ -602,7 +627,7 @@ def _run_detect_pipeline(
         if progress_cb is not None:
             progress_cb("associate", 0.0)
         try:
-            _capture(log, pipeline.associate, video_path, state.workdir)
+            _capture(log, pipeline.associate, video_path, wd)
         except pipeline.PipelineError as exc:
             log.append(f"associate: skipped ({exc})")
         if progress_cb is not None:
@@ -710,6 +735,11 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args) -> None:  # quieter console
         return
 
+    def _query_session(self) -> str | None:
+        """The ``?session=<id>`` query param, or None for the legacy root session."""
+        vals = parse_qs(urlparse(self.path).query).get("session")
+        return vals[0] if vals else None
+
     # -- GET ----------------------------------------------------------------
     def do_GET(self) -> None:
         path = unquote(urlparse(self.path).path)
@@ -717,8 +747,17 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/":
                 self._send_file(INDEX_HTML, "text/html; charset=utf-8")
             elif path == "/api/state":
-                with self.state.lock:
-                    self._send_json(self.state.snapshot())
+                session = _safe_session(self._query_session())
+                if session:
+                    wd = _session_dir(self.state.workdir, session)
+                    snap = build_snapshot(wd, media_base=f"/media/sessions/{session}")
+                    snap["session_id"] = session
+                    self._send_json(snap)
+                else:
+                    with self.state.lock:
+                        self._send_json(self.state.snapshot())
+            elif path == "/api/sessions":
+                self._send_json(self._sessions_view())
             elif path == "/api/progress":
                 self._send_json(self.state.progress_view())
             elif path == "/reel":
@@ -746,6 +785,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._handle_confirm()
             elif path == "/api/assemble":
                 self._handle_assemble()
+            elif path == "/api/assemble_combined":
+                self._handle_assemble_combined()
             elif path == "/api/reset":
                 self._handle_reset()
             else:
@@ -776,12 +817,13 @@ class Handler(BaseHTTPRequestHandler):
 
         # Reserve the single job slot first (→ 409 if busy) so we don't clobber a running
         # job's workdir; if any request-thread validation below fails, release it again.
+        session = _safe_session(self._query_session())  # None = legacy root session
         self.state.start_job("upload", _JOB_PHASES["upload"])
         try:
-            workdir = self.state.workdir
+            workdir = _session_dir(self.state.workdir, session)
             with self.state.lock:
-                # Clean the dir before streaming the new video into it, then refuse up
-                # front if there isn't room (clearer than a mid-write disk error).
+                # Clean the (session) dir before streaming the new video into it, then
+                # refuse up front if there isn't room (clearer than a mid-write disk error).
                 _reset_workdir(workdir)
                 try:
                     doctor.check_free_space(workdir, content_length, "upload")
@@ -796,6 +838,8 @@ class Handler(BaseHTTPRequestHandler):
                     "no timestamps — paste made-basket times (one per line, seconds or "
                     "mm:ss) or drop a CSV/JSON",
                 )
+            if session:
+                (workdir / "source.txt").write_text(video_path.name)
         except BaseException:
             # Validation/streaming failed on the request thread: free the job slot so the
             # client can retry, then propagate (do_POST renders the WebError as a 4xx).
@@ -803,9 +847,10 @@ class Handler(BaseHTTPRequestHandler):
             raise
 
         self._spawn_pipeline_worker(
-            video_path, "manual", timestamps=timestamps_path
+            video_path, "manual", workdir=workdir, session_id=session,
+            timestamps=timestamps_path,
         )
-        self._send_json({"started": True})
+        self._send_json({"started": True, "session_id": session})
 
     def _handle_autolabel(self) -> None:
         """Run the rim detector on the upload, using the browser-supplied ``rim`` box.
@@ -825,9 +870,10 @@ class Handler(BaseHTTPRequestHandler):
         if content_length > MAX_UPLOAD_BYTES:
             raise WebError(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "upload too large")
 
+        session = _safe_session(self._query_session())  # None = legacy root session
         self.state.start_job("autolabel", _JOB_PHASES["autolabel"])
         try:
-            workdir = self.state.workdir
+            workdir = _session_dir(self.state.workdir, session)
             with self.state.lock:
                 _reset_workdir(workdir)
                 try:
@@ -840,14 +886,17 @@ class Handler(BaseHTTPRequestHandler):
                 raise WebError(HTTPStatus.BAD_REQUEST, "no rim box — supply rim=x,y,w,h")
             rim_spec = rim_part["content"].decode("utf-8", "replace").strip()
             video_path = _validate_video_part(parts.get("video"))
+            if session:
+                (workdir / "source.txt").write_text(video_path.name)
         except BaseException:
             self.state.finish_job(error="cancelled")
             raise
 
         self._spawn_pipeline_worker(
-            video_path, "rim", rim=rim_spec, verify=False
+            video_path, "rim", workdir=workdir, session_id=session,
+            rim=rim_spec, verify=False,
         )
-        self._send_json({"started": True})
+        self._send_json({"started": True, "session_id": session})
 
     def _handle_confirm(self) -> None:
         data = self._read_json()
@@ -869,11 +918,17 @@ class Handler(BaseHTTPRequestHandler):
                     shooters[int(k)] = label
                 except (TypeError, ValueError):
                     continue
+        session = _safe_session(self._query_session())  # None = legacy root session
+        workdir = _session_dir(self.state.workdir, session)
         with self.state.lock:
             log: list[str] = []
-            _capture(log, pipeline.confirm, self.state.workdir, keep,
+            _capture(log, pipeline.confirm, workdir, keep,
                      uncounted_spec=uncounted, shooters=shooters or None)
-            snapshot = self.state.snapshot()
+            if session:
+                snapshot = build_snapshot(workdir, media_base=f"/media/sessions/{session}")
+                snapshot["session_id"] = session
+            else:
+                snapshot = self.state.snapshot()
         snapshot["log"] = log
         self._send_json(snapshot)
 
@@ -897,26 +952,69 @@ class Handler(BaseHTTPRequestHandler):
         self._spawn_worker(body)
         self._send_json({"started": True})
 
+    def _sessions_view(self) -> dict:
+        """Combined view across every per-video session, in creation order, plus the
+        combined reel url. Each session's clips carry a ``/media/sessions/<id>`` src and a
+        ``session_id`` so the client can merge them into one review list and resolve each
+        clip's own roster."""
+        root = self.state.workdir
+        sessions = []
+        for d in _list_session_dirs(root):
+            sid = d.name
+            snap = build_snapshot(d, media_base=f"/media/sessions/{sid}")
+            snap["session_id"] = sid
+            sessions.append(snap)
+        reel = root / "reel.mp4"
+        return {"sessions": sessions, "reel": "/reel" if reel.exists() else None}
+
+    def _handle_assemble_combined(self) -> None:
+        """Assemble ONE reel.mp4 from confirmed clips across every session (session-add
+        order, then clip index), on a background worker. Falls back to the legacy root
+        workdir when no per-video sessions exist."""
+        self._drain_request_body()
+        self.state.start_job("assemble", _JOB_PHASES["assemble"])
+        root = self.state.workdir
+        out = root / "reel.mp4"
+        workdirs = _list_session_dirs(root) or [root]
+
+        def body() -> tuple[dict, list[str]]:
+            log: list[str] = []
+            cb = lambda phase, frac: self.state.set_progress(phase, frac)
+            _capture(log, pipeline.assemble_many, workdirs, out, progress_cb=cb)
+            return {"reel": "/reel"}, log
+
+        self._spawn_worker(body)
+        self._send_json({"started": True})
+
     # -- background worker --------------------------------------------------
     def _spawn_pipeline_worker(
-        self, video_path: Path, detector_name: str, **detect_options
+        self, video_path: Path, detector_name: str,
+        *, workdir: Path | None = None, session_id: str | None = None,
+        **detect_options,
     ) -> None:
-        """Run detect→cut→players for *video_path* on a daemon thread.
+        """Run detect→cut→players for *video_path* on a daemon thread, into *workdir*
+        (the legacy root when None, else a per-video session dir). The worker's result
+        snapshot uses the matching ``media_base`` so the client fetches the right files.
 
         The heavy ffmpeg work runs OUTSIDE any held ``state.lock`` (only ``set_progress``/
         ``finish_job`` take the lock, briefly). On the friendly pipeline errors we reuse
         the existing user-facing messages; everything else is reported verbatim.
         """
         state = self.state
+        wd = Path(workdir) if workdir is not None else state.workdir
+        media_base = f"/media/sessions/{session_id}" if session_id else "/media"
 
         def body() -> tuple[dict, list[str]]:
             log: list[str] = []
             cb = lambda phase, frac: state.set_progress(phase, frac)
             _run_detect_pipeline(
-                state, video_path, detector_name, log=log, progress_cb=cb,
+                state, video_path, detector_name, workdir=wd, log=log, progress_cb=cb,
                 **detect_options,
             )
-            return state.snapshot(), log
+            snap = build_snapshot(wd, video_name=video_path.name, media_base=media_base)
+            if session_id:
+                snap["session_id"] = session_id
+            return snap, log
 
         self._spawn_worker(body, autolabel=(detector_name == "rim"))
 
@@ -975,6 +1073,8 @@ class Handler(BaseHTTPRequestHandler):
             raise WebError(HTTPStatus.BAD_REQUEST, f"unknown reset scope: {scope!r}")
         with self.state.lock:
             _reset_workdir(self.state.workdir)
+            # Clear every per-video session too — reset starts a fresh batch.
+            shutil.rmtree(self.state.workdir / "sessions", ignore_errors=True)
             removed_video = False
             if scope == "full" and self.state.video is not None:
                 with contextlib.suppress(FileNotFoundError):
@@ -1086,6 +1186,40 @@ def _resolve_within(root: Path, rel: str) -> Path:
     if root != target and root not in target.parents:
         raise WebError(HTTPStatus.FORBIDDEN, "path outside the workdir")
     return target
+
+
+def _safe_session(session: str | None) -> str | None:
+    """Validate a session id used as a URL/path segment. Returns the id, or ``None`` for the
+    legacy root session. Rejects anything that could escape the ``sessions/`` directory."""
+    if session is None:
+        return None
+    s = session.strip()
+    if not s:
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", s):
+        raise WebError(HTTPStatus.BAD_REQUEST, f"bad session id: {session!r}")
+    return s
+
+
+def _session_dir(root: Path, session: str | None) -> Path:
+    """Resolve a session's workdir: the root for the legacy single session, else
+    ``root/sessions/<id>`` for a per-video session."""
+    sid = _safe_session(session)
+    return root if sid is None else root / "sessions" / sid
+
+
+def _session_sort_key(path: Path) -> tuple[int, str]:
+    """Natural order for session dir names like s1, s2, s10 (trailing digits compared as int)."""
+    m = re.search(r"(\d+)$", path.name)
+    return (int(m.group(1)) if m else 0, path.name)
+
+
+def _list_session_dirs(root: Path) -> list[Path]:
+    """All per-video session workdirs under ``root/sessions``, in creation (id) order."""
+    sess_root = root / "sessions"
+    if not sess_root.exists():
+        return []
+    return sorted((d for d in sess_root.glob("*") if d.is_dir()), key=_session_sort_key)
 
 
 def _reset_workdir(workdir: Path) -> None:

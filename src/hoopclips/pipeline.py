@@ -554,3 +554,40 @@ def assemble(workdir: Path, out: Path, *, player: str | None = None,
     who = f" for {label}" if label else ""
     print(f"assembled {len(confirmed)} clip(s){who} → {out}")
     return out
+
+
+def assemble_many(
+    workdirs: "list[Path]", out: Path,
+    *, progress_cb: Callable[[str, float], None] | None = None,
+) -> Path:
+    """Concatenate confirmed clips across MANY session workdirs into one reel (in the given
+    workdir order, then clip index within each). Used by the multi-video combined reel."""
+    report = progress_cb or (lambda *_: None)
+    out = Path(out)
+    clips: list[Path] = []
+    for wd in workdirs:
+        clips.extend(sorted((Path(wd) / "confirmed").glob("clip_*.mp4")))
+    if not clips:
+        raise PipelineError(
+            "no confirmed clips in any session — keep some clips first, then assemble"
+        )
+
+    total_size = sum(c.stat().st_size for c in clips)
+    try:
+        doctor.check_free_space(out.parent.resolve(), total_size, "assemble")
+    except doctor.DiskSpaceError as exc:
+        raise PipelineError(str(exc)) from exc
+
+    total = sum(ffmpeg.probe_duration(c) for c in clips)
+
+    def on_us(out_time_us: int) -> None:
+        if total > 0:
+            report("assemble", min(1.0, (out_time_us / 1e6) / total))
+
+    try:
+        ffmpeg.concat_clips(clips, out, progress_cb=on_us)
+    except ffmpeg.FFmpegError as exc:
+        raise PipelineError(str(exc)) from exc
+    report("assemble", 1.0)
+    print(f"assembled {len(clips)} clip(s) from {len(workdirs)} session(s) → {out}")
+    return out
