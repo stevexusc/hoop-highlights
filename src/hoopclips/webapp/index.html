@@ -904,14 +904,15 @@ async function startQueue() {
     setStatus("status", "draw the rim box on the first video, then Start.", "error");
     return;
   }
-  // The box drawn on the first video is the default for every video (same-camera assumption).
-  queue.forEach(item => { if (!item.rim) item.rim = { ...rimBoxVid }; });
   queueRunning = true;
   setJobButtonsDisabled(true);
   $("jobBar").classList.add("hidden");   // progress shows per-row in the queue, not the bar
   renderQueue();
   for (const item of queue) {
     if (item.status === "done") continue;
+    // Default each video's rim box to the first video's box AT DEQUEUE (same-camera
+    // assumption) — so videos dropped mid-run (appended to `queue`) get a box too.
+    if (!item.rim) item.rim = { ...rimBoxVid };
     item.status = "running"; item.percent = 0; renderQueue();
     setStatus("status", `auto-labeling ${item.name}…`, "busy");
     try {
@@ -924,8 +925,13 @@ async function startQueue() {
     try { await refreshCombined(); } catch (_) { /* a transient fetch error shouldn't stop the queue */ }
   }
   queueRunning = false;
-  setJobButtonsDisabled(false);
+  // Do NOT blanket-enable the job buttons: in multi-video mode the single-video "Detect+cut"
+  // and "Auto-label" buttons must stay disabled (refresh*Btn honour multiActive), and the
+  // Assemble button is gated by confirmed-count inside renderClips (queueRunning is now off).
+  refreshProcessBtn();
+  refreshAutoLabelBtn();
   renderQueue();
+  try { await refreshCombined(); } catch (_) { /* ignore a transient fetch error */ }
   const failed = queue.filter(i => i.status === "failed").length;
   setStatus("status", failed
     ? `queue finished — ${failed} video(s) failed (see the queue). Review the rest below.`

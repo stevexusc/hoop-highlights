@@ -232,15 +232,20 @@ def build_snapshot(
         with contextlib.suppress(OSError):
             video_name = (wd / "source.txt").read_text().strip() or None
 
+    # All three JSON reads are guarded: /api/state and /api/sessions may poll a session dir
+    # WHILE its worker is mid-write, so a partial/!malformed file must degrade to empty, not
+    # 500 (which would also leak repr(exc) to the client).
     roster = None
     roster_path = wd / "players.json"
     if roster_path.exists():
-        roster = json.loads(roster_path.read_text())
+        with contextlib.suppress(json.JSONDecodeError, KeyError, OSError):
+            roster = json.loads(roster_path.read_text())
 
     ranking: dict[int, dict] = {}
     ranking_path = wd / "ranking.json"
     if ranking_path.exists():
-        ranking = {e["index"]: e for e in json.loads(ranking_path.read_text())["events"]}
+        with contextlib.suppress(json.JSONDecodeError, KeyError, OSError):
+            ranking = {e["index"]: e for e in json.loads(ranking_path.read_text())["events"]}
 
     # clip→player association (IDEA-019). A PRESENCE HINT (per-roster-color motion share,
     # same-colored players merge), not verified attribution — the client uses it only to

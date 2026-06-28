@@ -72,6 +72,18 @@ def test_build_snapshot_default_media_base_is_legacy(tmp_path):
     assert snap["video"] is None  # no source.txt and no explicit video_name
 
 
+def test_build_snapshot_tolerates_malformed_json(tmp_path):
+    """A partial/malformed players.json or ranking.json (e.g. read mid-write by a poll)
+    must degrade to empty, not raise — otherwise /api/state would 500 and leak repr(exc)."""
+    (tmp_path / "review").mkdir()
+    (tmp_path / "review" / "clip_001_t1.0.mp4").write_bytes(b"x")
+    (tmp_path / "players.json").write_text("{ not json")
+    (tmp_path / "ranking.json").write_text('{"events": [')  # truncated mid-write
+    snap = server.build_snapshot(tmp_path)  # must not raise
+    assert snap["roster"] is None
+    assert len(snap["clips"]) == 1
+
+
 # --- pipeline.assemble_many ------------------------------------------------
 
 def test_assemble_many_no_clips_raises(tmp_path):
