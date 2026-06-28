@@ -1077,7 +1077,8 @@ function togglePlayer(p) {
 }
 
 /** True when *clip* is associated with the selected player (presence hint). A clip with
- *  no association data never matches a selection, so selecting a player hides it. */
+ *  no association data never matches a selection, so selecting a player hides it.
+ *  Matches on the stable roster id (p01) — NOT the color, which is unstable across matches. */
 function clipMatchesSelected(clip) {
   if (!state.selectedPlayer) return true;   // no filter → every clip shows
   return Array.isArray(clip.players) && clip.players.includes(state.selectedPlayer.id);
@@ -1120,11 +1121,16 @@ function renderClips(clips, confirmed, uncounted) {
 function renderFilterLine(total, shown) {
   const line = $("filterLine");
   if (!state.selectedPlayer) { line.classList.add("hidden"); line.innerHTML = ""; return; }
-  const who = `${state.selectedPlayer.id} · ${state.selectedPlayer.color}`;
+  // The filter identity is the STABLE roster id (p01): the pNN→color mapping is assigned
+  // per match by motion-share rank, so the same id can be green in one game and red in the
+  // next. Key/label the filter on the id; color stays only as the hint basis (and the
+  // server-side training signal in clip_players.json is untouched).
+  const who = state.selectedPlayer.id;
+  const colorHint = state.selectedPlayer.color;
   line.classList.remove("hidden");
   line.innerHTML =
     `showing ${shown} of ${total} clips that likely show ${who} ` +
-    `(motion-share hint — not verified) · ` +
+    `(${colorHint} motion-share hint — not verified) · ` +
     `<span class="clearFilter">show all</span>`;
   line.querySelector(".clearFilter").addEventListener("click", () => {
     state.selectedPlayer = null;
