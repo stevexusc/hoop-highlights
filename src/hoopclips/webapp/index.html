@@ -216,6 +216,14 @@
   #reviewState.unmarked { color: #c7c7cc; }
   #reviewShooter { font-size: 0.95rem; color: #c7c7cc; margin-top: 0.35rem; }
   #shooterInput { width: 3.5rem; text-align: center; font-size: 1rem; padding: 0.15rem 0.3rem; margin-left: 0.25rem; }
+  #playerSelector { display: flex; flex-wrap: wrap; gap: 0.4rem; justify-content: center; max-width: 100%; }
+  .playerChip {
+    border: 1px solid #4a4a52; background: #2a2a30; color: #d8d8de;
+    border-radius: 999px; padding: 0.2rem 0.65rem; font-size: 0.82rem;
+    cursor: pointer; transition: border-color .15s, background .15s, color .15s;
+  }
+  .playerChip:hover { border-color: var(--accent); }
+  .playerChip.active { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
   #reviewHint { color: #b6b6bd; font-size: 0.82rem; text-align: center; }
 </style>
 </head>
@@ -310,8 +318,9 @@
       <div id="reviewHeader"></div>
       <video id="reviewVideo" controls autoplay></video>
       <div id="reviewState"></div>
-      <div id="reviewShooter">shooter # <input id="shooterInput" type="text" inputmode="numeric" maxlength="3" placeholder="jersey" autocomplete="off"></div>
-      <div id="reviewHint">K keep · D deny · N not-counted · type # = shooter · ␣ replay · ← prev · → next · Esc exit</div>
+      <div id="playerSelector"></div>
+      <div id="reviewShooter">jersey # <input id="shooterInput" type="text" inputmode="numeric" maxlength="3" placeholder="jersey" autocomplete="off"></div>
+      <div id="reviewHint">K keep · D deny · N not-counted · 0–5 = shooter · type # = jersey · ␣ replay · ← prev · → next · Esc exit</div>
     </div>
   </div>
 
@@ -1212,7 +1221,7 @@ function reviewOpen() { return !$("reviewMode").classList.contains("hidden"); }
 function updateReviewStateLine(clip) {
   const stateEl = $("reviewState");
   const who = state.shooter.get(clip.index);
-  const tag = who ? `  ·  shooter #${who}` : "";
+  const tag = who ? `  ·  shooter ${shooterLabel(who)}` : "";
   if (state.kept.has(clip.index)) {
     stateEl.textContent = "✓ kept" + tag; stateEl.className = "keep";
   } else if (state.uncounted.has(clip.index)) {
@@ -1231,7 +1240,9 @@ function renderReviewClip() {
   vid.play().catch(() => {});  // autoplay may be blocked; ignore
   $("reviewHeader").textContent =
     `Clip ${reviewIdx + 1} / ${reviewClips.length} — kept: ${state.kept.size} · not counted: ${state.uncounted.size}`;
-  $("shooterInput").value = state.shooter.get(clip.index) || "";
+  const tag = state.shooter.get(clip.index) || "";
+  $("shooterInput").value = /^\d+$/.test(tag) ? tag : "";  // box mirrors a jersey #, not a roster id
+  renderPlayerSelector(clip);
   updateReviewStateLine(clip);
 }
 
@@ -1267,13 +1278,55 @@ function exitReview() {
 
 $("playAllBtn").addEventListener("click", openReview);
 
-// Tag the current review clip's shooter (jersey number). The global review keydown handler
-// ignores keys while a text input has focus, so typing here won't trigger K/D/N.
+// ---- shooter tagging: 0-5 roster player selector + jersey text box -------
+// state.shooter holds ONE label per clip: a roster id ("p01") from the 0-5 selector OR a
+// typed jersey number from the box (last write wins). Default per clip = unassigned ("none").
+function rosterPlayers() {
+  return (lastSnapshot && lastSnapshot.roster && lastSnapshot.roster.players) || [];
+}
+
+/** Human label for a shooter tag: "p01 (red)" for a roster id, "#23" for a typed jersey. */
+function shooterLabel(tag) {
+  if (!tag) return "";
+  const p = rosterPlayers().find(p => p.id === tag);
+  return p ? `${p.id} (${p.color})` : `#${tag}`;
+}
+
+/** Set (value="" clears) the current clip's shooter tag, then refresh box + chips + state. */
+function setShooterTag(clip, value) {
+  const v = value ? String(value).trim() : "";
+  if (v) state.shooter.set(clip.index, v); else state.shooter.delete(clip.index);
+  $("shooterInput").value = /^\d+$/.test(v) ? v : "";  // a roster id (p01) leaves the box blank
+  renderPlayerSelector(clip);
+  updateReviewStateLine(clip);
+}
+
+/** Render the chip row: "0 · none" + one chip per roster player (key 1..N); active highlighted. */
+function renderPlayerSelector(clip) {
+  const sel = $("playerSelector");
+  const players = rosterPlayers();
+  if (!players.length) { sel.classList.add("hidden"); sel.innerHTML = ""; return; }
+  sel.classList.remove("hidden");
+  const tag = state.shooter.get(clip.index) || "";
+  const chips = [`<button class="playerChip${tag ? "" : " active"}" data-tag="">0 · none</button>`];
+  players.slice(0, 9).forEach((p, i) => {
+    const active = tag === p.id ? " active" : "";
+    chips.push(`<button class="playerChip${active}" data-tag="${p.id}">${i + 1} · ${p.id} (${p.color})</button>`);
+  });
+  sel.innerHTML = chips.join("");
+  sel.querySelectorAll(".playerChip").forEach(btn =>
+    btn.addEventListener("click", () => setShooterTag(clip, btn.dataset.tag)));
+}
+
+// Type a jersey number in the box. The global review keydown handler ignores keys while a
+// text input has focus, so typing here won't trigger K/D/N or the 0-5 selector. We do NOT
+// rewrite the box value here (would fight the cursor mid-type) — just sync tag + chips.
 $("shooterInput").addEventListener("input", (e) => {
   const clip = reviewClips[reviewIdx];
   if (!clip) return;
   const v = e.target.value.trim();
   if (v) state.shooter.set(clip.index, v); else state.shooter.delete(clip.index);
+  renderPlayerSelector(clip);
   updateReviewStateLine(clip);
 });
 
@@ -1311,6 +1364,16 @@ document.addEventListener("keydown", (e) => {
   } else if (e.key === "Escape") {
     e.preventDefault();
     exitReview();
+  } else if (/^[0-9]$/.test(e.key)) {
+    // 0 = unassigned; 1..N = roster player p0N. No auto-advance (unlike K/D/N), so you can
+    // press "2" then "K". A digit past the roster size is ignored.
+    e.preventDefault();
+    if (clip) {
+      const players = rosterPlayers();
+      const d = parseInt(e.key, 10);
+      if (d === 0) setShooterTag(clip, "");
+      else if (d <= players.length) setShooterTag(clip, players[d - 1].id);
+    }
   }
 });
 
