@@ -31,6 +31,8 @@ src/hoopclips/
     ├── manual.py        # CSV/JSON timestamp file → events (no ML deps)
     ├── stub.py          # deterministic events for tests
     ├── rim.py           # SHIPPED visual detector: orange-ball spikes in a fixed --rim region (cached scan)
+    ├── passthrough.py   # pure-CV trajectory filter: drop spikes whose ball never travels below the rim
+    ├── classical_make.py# OPT-IN classical orange-ball make/non_make re-scorer (stdlib logistic, no ML deps)
     ├── local_vlm.py     # offline Ollama VLM verify pass for rim candidates (urllib, no deps, never drops events)
     └── gemini.py        # Gemini video-understanding detector, gated on GEMINI_API_KEY
 ```
@@ -101,6 +103,33 @@ basket?" prompt, and keeps only confirmed makes (with the verify confidence atta
 untouched if zero are confirmed). Gated on `GEMINI_API_KEY`, frames-inline (no Files API
 upload), best-effort per frame. Privacy: still sends youth-footage frames to Gemini — a local
 VLM is the offline equivalent (research follow-up).
+
+### Classical make verify (`detectors/classical_make.py`, IDEA-035) — OPT-IN, stdlib
+
+An optional pure-stdlib second-stage that re-scores rim candidates make vs non_make with
+**zero new runtime deps** — no numpy/sklearn/torch, just ffmpeg crop→PPM and integer
+arithmetic. OFF by default; opt in with `--classical-verify` (detect option `classical=True`).
+It mirrors the `local_vlm` / `passthrough` shape: a separate module operating on
+`CandidateEvent`s, recall-safe (it re-scores confidence + note, never drops an event).
+
+How it works: over a window after the rim spike it counts orange ball pixels in the rim ROI,
+split into a rim band and a below-rim (net) band, and pools 4 features — `below_max`,
+`below_mean`, lowest-ball-y fraction, `rim_max`. A **class-weighted logistic regression**
+(trained offline in a /tmp venv on sklearn, then folded into raw-feature-space weights so
+inference is a few multiply-adds — the StandardScaler is baked into the four hardcoded
+constants, verified to reproduce sklearn to 1e-16) gives p(make). No model file ships; the
+weights ARE the model.
+
+Honest performance + the timing caveat: IDEA-034's POC reported ROC-AUC 0.84 for this
+feature family, but that anchored the window on the *manual-corrected make time*. The live
+verify pass receives rim candidates whose `t` is the rim-arrival SPIKE (the make lands
+~0.9 s later, with spread). Re-measured on that deployment-faithful base, the shipped model
+scores **5-fold CV ROC-AUC ~0.67, P/R/F1 ~0.64** (held-out 35% split AUC ~0.80, F1 ~0.67) on
+31 game_long events — comparable to the local-VLM verify (4/6 ≈ 0.67), not 0.84. The stable
+cue is `rim_max`: a clean make leaves less orange clutter at the rim than a rattling clank.
+To reach the POC's 0.84, feed it the corrected make time rather than the raw spike (e.g. a
+make-time hint from the rim detector) and grow the corrected-timing corpus, then refit.
+Validated only on game_long (fixed camera); the moving-camera DJI footage is out of scope.
 
 ### Visual detectors — the primary local target (visual-main, 2026-06-13)
 

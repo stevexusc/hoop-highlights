@@ -47,6 +47,12 @@ def _add_detect_arguments(parser: argparse.ArgumentParser) -> None:
         help="skip the pure-CV pass-through filter (rim: keep every spike, including "
              "clanks whose ball never travels below the rim line)",
     )
+    parser.add_argument(
+        "--classical-verify", dest="classical", action="store_true", default=False,
+        help="OPT-IN: add the pure-stdlib classical orange-ball make/non_make re-score "
+             "(rim only; IDEA-035 — no ML deps, no network). Re-scores each candidate's "
+             "confidence/note; off by default",
+    )
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -178,6 +184,7 @@ def _detect_options(args: argparse.Namespace) -> dict:
     if getattr(args, "no_verify", False):
         options["verify"] = False
     options["passthrough"] = getattr(args, "passthrough", True)
+    options["classical"] = getattr(args, "classical", False)
     return options
 
 
