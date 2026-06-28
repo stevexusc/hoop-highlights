@@ -225,6 +225,17 @@
   .playerChip:hover { border-color: var(--accent); }
   .playerChip.active { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
   #reviewHint { color: #b6b6bd; font-size: 0.82rem; text-align: center; }
+  #queueSection { margin-top: 0.6rem; padding: 0.7rem 0.9rem; border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
+  .queue-head { color: var(--muted); font-size: 0.84rem; margin-bottom: 0.5rem; }
+  .queueRow { display: flex; align-items: center; gap: 0.6rem; padding: 0.35rem 0; border-top: 1px solid var(--line); font-size: 0.9rem; }
+  .queueRow:first-child { border-top: none; }
+  .queueRow .qname { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .queueRow .qstatus { font-size: 0.78rem; padding: 0.1rem 0.55rem; border-radius: 999px; white-space: nowrap; }
+  .qstatus.pending { background: #ededf0; color: var(--muted); }
+  .qstatus.running { background: #eef4fc; color: var(--accent); }
+  .qstatus.done { background: #e7f6ea; color: var(--keep); }
+  .qstatus.failed { background: #fdecef; color: var(--deny); }
+  .srcBadge { background: #555; }
 </style>
 </head>
 <body>
@@ -247,7 +258,7 @@
       <span>mp4 / mov / webm — a Drive link? download it first, then drop the file.</span>
       <div id="fileName"></div>
     </div>
-    <input type="file" id="fileInput" class="hidden" accept="video/*">
+    <input type="file" id="fileInput" class="hidden" accept="video/*" multiple>
 
     <label class="field" for="timestamps">
       Made-basket times — one per line, <code>seconds</code> or <code>mm:ss</code>
@@ -284,6 +295,17 @@
 
     <div class="row">
       <button id="autoLabelBtn" disabled>Auto-label (find makes)</button>
+    </div>
+
+    <div id="queueSection" class="hidden">
+      <div class="queue-head">Auto-label queue — drop several videos; they process one at a
+        time and their clips append to the review list below. Adjust the rim box on the first
+        video (it's reused for all from the same camera), then Start.</div>
+      <div id="queueList"></div>
+      <div class="row">
+        <button id="startQueueBtn">Start auto-label queue</button>
+        <span id="queueStatus"></span>
+      </div>
     </div>
     <div class="row">
       <button id="processBtn" disabled>Detect + cut clips</button>
@@ -340,8 +362,43 @@ const $ = (id) => document.getElementById(id);
 // uncounted = a real-looking make that doesn't count toward the game (warmup / pre-game).
 const state = {
   file: null, kept: new Set(), uncounted: new Set(), confirmedIndices: new Set(), selectedPlayer: null,
-  shooter: new Map(),   // clip.index → shooter jersey/label, set in Play-all review mode
+  shooter: new Map(),   // clipKey → shooter roster-id/jersey, set in Play-all review mode
 };
+
+// ---- multi-video queue (serial auto-label of several videos) --------------
+// The browser drives a SERIAL queue: each video uploads to /api/autolabel?session=<id>,
+// the server auto-labels it into its own out/sessions/<id> workdir, and as each finishes
+// its clips append to one combined review list. queue items: {file, name, session, status,
+// rim:{x,y,w,h}|null, error}. status ∈ pending|running|done|failed. multiActive gates the
+// combined-review code paths so the single-video flow is byte-for-byte unchanged when off.
+let queue = [];
+let multiActive = false;
+let queueRunning = false;
+let sessionRosters = {};   // session_id → roster (for the per-clip filter + 1–5 selector)
+let nextSessionN = 1;
+
+/** Composite per-clip key: "<session>:<index>" in multi-video mode, plain "<index>" for the
+ *  legacy single-video flow (clips then carry no session_id, so behaviour is unchanged). */
+function clipKey(clip) {
+  return clip.session_id ? `${clip.session_id}:${clip.index}` : String(clip.index);
+}
+
+/** Parse a composite key back to {session, index}. session is "" for single-video keys. */
+function parseKey(key) {
+  const s = String(key);
+  const i = s.indexOf(":");
+  return i < 0 ? { session: "", index: Number(s) }
+               : { session: s.slice(0, i), index: Number(s.slice(i + 1)) };
+}
+
+/** The roster a clip's player filter / 1–5 selector resolves against: its own session's
+ *  roster in multi-video mode, else the single loaded snapshot's roster. */
+function rosterForClip(clip) {
+  if (clip && clip.session_id && sessionRosters[clip.session_id]) {
+    return sessionRosters[clip.session_id].players || [];
+  }
+  return (lastSnapshot && lastSnapshot.roster && lastSnapshot.roster.players) || [];
+}
 
 // module-level object URL for the labeler video (revoked on reassign)
 let labelerObjectURL = null;
@@ -755,13 +812,148 @@ const TS_RE = /\.(csv|json)$/i;
 ["dragleave", "drop"].forEach(ev =>
   drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove("drag"); }));
 
-drop.addEventListener("drop", e => {
-  for (const f of e.dataTransfer.files) handleDroppedFile(f);
-});
+drop.addEventListener("drop", e => { handleVideoFiles([...e.dataTransfer.files]); });
 drop.addEventListener("click", () => fileInput.click());
-fileInput.addEventListener("change", () => {
-  if (fileInput.files[0]) handleDroppedFile(fileInput.files[0]);
-});
+fileInput.addEventListener("change", () => { handleVideoFiles([...fileInput.files]); });
+
+/** Route dropped/selected files: 2+ videos → the multi-video auto-label queue; otherwise
+ *  the unchanged single-video flow (which also handles a dropped timestamps CSV/JSON). */
+function handleVideoFiles(files) {
+  const vids = files.filter(f => VIDEO_RE.test(f.name) || (f.type && f.type.startsWith("video/")));
+  // Adding more videos to an already-active queue appends; otherwise 2+ starts the queue.
+  if (vids.length >= 2 || (multiActive && vids.length >= 1)) { enterQueueMode(vids); return; }
+  for (const f of files) handleDroppedFile(f);
+}
+
+// ---- multi-video queue driver --------------------------------------------
+/** Build (or extend) the serial auto-label queue from dropped videos and reveal the panel.
+ *  The first video loads into the labeler so its rim box is drawn (reused for all). */
+function enterQueueMode(vids) {
+  const items = vids.map(f => ({
+    file: f, name: f.name, session: "s" + (nextSessionN++),
+    status: "pending", percent: 0, phaseLabel: "", error: "", rim: null,
+  }));
+  if (multiActive) {
+    queue.push(...items);                 // add more videos to the existing queue
+  } else {
+    queue = items;
+    multiActive = true;
+    handleDroppedFile(vids[0]);           // load the first video into the labeler for the box
+  }
+  refreshAutoLabelBtn();                   // these now keep the single-video buttons disabled
+  refreshProcessBtn();
+  $("queueSection").classList.remove("hidden");
+  renderQueue();
+  setStatus("status",
+    `${queue.length} video(s) queued — adjust the rim box on the first, then Start.`);
+}
+
+function renderQueue() {
+  const list = $("queueList");
+  if (!list) return;
+  list.innerHTML = queue.map(item => {
+    const labels = {
+      pending: "queued",
+      running: `running ${item.percent || 0}%` + (item.phaseLabel ? ` · ${item.phaseLabel}` : ""),
+      done: "✓ done", failed: "✗ failed",
+    };
+    const err = item.error ? ` — ${item.error}` : "";
+    return `<div class="queueRow"><span class="qname">${item.name}</span>` +
+           `<span class="qstatus ${item.status}">${labels[item.status] || item.status}${err}</span></div>`;
+  }).join("");
+  const startBtn = $("startQueueBtn");
+  if (startBtn) startBtn.disabled = queueRunning || !queue.some(i => i.status === "pending");
+}
+
+/** Poll GET /api/progress until the current job finishes; onTick(p) runs each poll.
+ *  Resolves with the final progress, rejects with the worker's error. */
+function pollUntilDone(onTick) {
+  return new Promise((resolve, reject) => {
+    const poll = async () => {
+      let p;
+      try { p = await handleRes(await fetch("/api/progress")); }
+      catch (err) { reject(err); return; }
+      if (onTick) onTick(p);
+      if (p.done) { p.error ? reject(new Error(p.error)) : resolve(p); return; }
+      setTimeout(poll, 400);
+    };
+    setTimeout(poll, 400);
+  });
+}
+
+/** Upload + auto-label one queued video into its own session, polling its progress. */
+async function processQueueItem(item) {
+  const fd = new FormData();
+  fd.append("video", item.file);
+  fd.append("rim", `${item.rim.x},${item.rim.y},${item.rim.w},${item.rim.h}`);
+  await postForm(`/api/autolabel?session=${encodeURIComponent(item.session)}`, fd);
+  await pollUntilDone(p => {
+    item.percent = p.percent || 0;
+    const label = PHASE_LABELS[p.phase] || p.phase || "working";
+    item.phaseLabel = (p.step && p.steps > 1) ? `${label} (${p.step}/${p.steps})` : label;
+    renderQueue();
+  });
+}
+
+/** Run the queue serially: each video auto-labels into its session, then its clips append
+ *  to the combined review list before the next starts. A failed video doesn't stop the rest.
+ *  for-of over `queue` also picks up videos appended (dropped) while it runs. */
+async function startQueue() {
+  if (queueRunning) return;
+  if (!rimBoxVid) {
+    setStatus("status", "draw the rim box on the first video, then Start.", "error");
+    return;
+  }
+  // The box drawn on the first video is the default for every video (same-camera assumption).
+  queue.forEach(item => { if (!item.rim) item.rim = { ...rimBoxVid }; });
+  queueRunning = true;
+  setJobButtonsDisabled(true);
+  $("jobBar").classList.add("hidden");   // progress shows per-row in the queue, not the bar
+  renderQueue();
+  for (const item of queue) {
+    if (item.status === "done") continue;
+    item.status = "running"; item.percent = 0; renderQueue();
+    setStatus("status", `auto-labeling ${item.name}…`, "busy");
+    try {
+      await processQueueItem(item);
+      item.status = "done";
+    } catch (err) {
+      item.status = "failed"; item.error = err.message;
+    }
+    renderQueue();
+    try { await refreshCombined(); } catch (_) { /* a transient fetch error shouldn't stop the queue */ }
+  }
+  queueRunning = false;
+  setJobButtonsDisabled(false);
+  renderQueue();
+  const failed = queue.filter(i => i.status === "failed").length;
+  setStatus("status", failed
+    ? `queue finished — ${failed} video(s) failed (see the queue). Review the rest below.`
+    : "queue finished — review the clips below, then assemble the combined reel.");
+}
+
+/** Fetch /api/sessions and render every session's clips as ONE combined review list. Each
+ *  clip is tagged with its session_id + source video so the per-clip roster (1–5 selector)
+ *  and the source badge resolve correctly. */
+async function refreshCombined() {
+  const data = await handleRes(await fetch("/api/sessions"));
+  sessionRosters = {};
+  const clips = [], confirmed = [], uncounted = [];
+  for (const s of data.sessions) {
+    sessionRosters[s.session_id] = s.roster;
+    const tag = (arr, dest) => (arr || []).forEach(c => {
+      c.session_id = s.session_id; c.source = s.video; dest.push(c);
+    });
+    tag(s.clips, clips); tag(s.confirmed, confirmed); tag(s.uncounted, uncounted);
+  }
+  // Combined snapshot has no single roster — each clip carries its own session roster.
+  lastSnapshot = { roster: null, clips, confirmed, uncounted, reel: data.reel };
+  renderRoster(null);                        // hide the single-video roster section
+  renderClips(clips, confirmed, uncounted);  // sets lastClips/lastConfirmed/lastUncounted
+  renderReel(data.reel);
+}
+
+$("startQueueBtn").addEventListener("click", startQueue);
 
 function handleDroppedFile(f) {
   if (VIDEO_RE.test(f.name) || f.type.startsWith("video/")) {
@@ -843,6 +1035,7 @@ $("labelVideo").addEventListener("error", () => {
   errEl.classList.remove("hidden");
 });
 function refreshProcessBtn() {
+  if (multiActive) { $("processBtn").disabled = true; return; }
   $("processBtn").disabled = !(state.file && $("timestamps").value.trim());
 }
 
@@ -940,6 +1133,7 @@ $("processBtn").addEventListener("click", () => {
 // ---- auto-label (upload video + rim box → rim detector → clips) ----------
 function refreshAutoLabelBtn() {
   if (jobPolling) return;  // a running job owns the disabled state
+  if (multiActive) { $("autoLabelBtn").disabled = true; return; }  // queue mode owns it
   $("autoLabelBtn").disabled = !(state.file && rimBoxVid);
 }
 refreshAutoLabelBtn();
@@ -956,22 +1150,41 @@ $("autoLabelBtn").addEventListener("click", () => {
 
 // ---- confirm -------------------------------------------------------------
 $("confirmBtn").addEventListener("click", async () => {
-  const keep = [...state.kept].sort((a, b) => a - b).join(",");
-  const uncounted = [...state.uncounted].sort((a, b) => a - b).join(",");
-  if (!keep && !uncounted) return;
-  // Per-clip shooter labels (jersey #) → manifest `player` ground truth on the server.
-  const shooters = Object.fromEntries(
-    [...state.shooter].filter(([, v]) => v && String(v).trim())
-  );
+  if (!state.kept.size && !state.uncounted.size) return;
   setStatus("actionStatus", "confirming…", "busy");
+  // Selections key on the composite clipKey (session:index). Group them BY SESSION so each
+  // video's clips confirm into their own workdir; session "" is the legacy single-video
+  // flow (POST /api/confirm with no query). Per-clip shooter labels → manifest `player`.
+  const bySession = {};
+  const ensure = (s) => (bySession[s] ||= { keep: new Set(), uncounted: new Set(), shooters: {} });
+  for (const k of state.kept) { const { session, index } = parseKey(k); ensure(session).keep.add(index); }
+  for (const k of state.uncounted) { const { session, index } = parseKey(k); ensure(session).uncounted.add(index); }
+  for (const [k, v] of state.shooter) {
+    if (!v || !String(v).trim()) continue;
+    const { session, index } = parseKey(k);
+    const grp = bySession[session];   // only carry shooters for clips confirmed this round
+    if (grp && (grp.keep.has(index) || grp.uncounted.has(index))) grp.shooters[index] = v;
+  }
   try {
-    const data = await postJSON("/api/confirm", { keep, uncounted, shooters });
-    state.kept.forEach(i => state.confirmedIndices.add(i));
+    let lastData = null;
+    for (const [session, sel] of Object.entries(bySession)) {
+      const keep = [...sel.keep].sort((a, b) => a - b).join(",");
+      const uncounted = [...sel.uncounted].sort((a, b) => a - b).join(",");
+      if (!keep && !uncounted) continue;
+      const url = session ? `/api/confirm?session=${encodeURIComponent(session)}` : "/api/confirm";
+      lastData = await postJSON(url, { keep, uncounted, shooters: sel.shooters });
+    }
+    state.kept.forEach(k => state.confirmedIndices.add(k));
     state.kept.clear();
     state.uncounted.clear();
     state.shooter.clear();
-    render(data);
-    setStatus("actionStatus", (data.log || []).join("\n"));
+    if (multiActive) {
+      await refreshCombined();   // re-fetch /api/sessions → re-render the combined list
+      setStatus("actionStatus", "confirmed.");
+    } else {
+      render(lastData || {});
+      setStatus("actionStatus", ((lastData && lastData.log) || []).join("\n"));
+    }
   } catch (err) {
     setStatus("actionStatus", "error: " + err.message, "error");
   }
@@ -980,7 +1193,8 @@ $("confirmBtn").addEventListener("click", async () => {
 // ---- assemble ------------------------------------------------------------
 $("assembleBtn").addEventListener("click", () => {
   setStatus("status", "assembling reel…", "busy");
-  runJob(postJSON("/api/assemble", {}));
+  // Multi-video → one combined reel across every session; single-video → the legacy reel.
+  runJob(postJSON(multiActive ? "/api/assemble_combined" : "/api/assemble", {}));
 });
 
 // ---- reset (Clear & re-label / Start over) -------------------------------
@@ -988,15 +1202,24 @@ async function doReset(scope) {
   setStatus("status", "clearing…", "busy");
   try {
     const data = await postJSON("/api/reset", { scope });
-    // both scopes wipe everything downstream of the video
+    // both scopes wipe everything downstream of the video — including every queued session
     state.kept.clear();
     state.uncounted.clear();
     state.confirmedIndices.clear();
+    state.shooter.clear();
     state.selectedPlayer = null;
     marks = [];
     renderMarks();
     $("timestamps").value = "";
     state.timestampsFile = null;
+    // exit multi-video queue mode: reset always clears the server's sessions/ too
+    queue = [];
+    multiActive = false;
+    queueRunning = false;
+    sessionRosters = {};
+    nextSessionN = 1;
+    $("queueSection").classList.add("hidden");
+    renderQueue();
     render(data);  // empty clips/roster/reel → those sections hide themselves
     if (scope === "full") {
       // full reset returns the page to its initial drop-zone state
@@ -1121,7 +1344,9 @@ function renderClips(clips, confirmed, uncounted) {
   );
 
   refreshConfirmBtn();
-  $("assembleBtn").disabled = confirmed.length === 0;
+  // Don't enable assemble while the queue is still auto-labelling — that job owns the
+  // single server job slot and a combined assemble would 409.
+  $("assembleBtn").disabled = confirmed.length === 0 || queueRunning;
   // Play-all reviews the non-confirmed (review) clips, narrowed to the current filter.
   $("playAllBtn").disabled = shownReview.length === 0;
 }
@@ -1156,16 +1381,21 @@ function refreshConfirmBtn() {
 // kind: "review" (selectable) | "confirmed" (already a counted keeper) |
 //       "uncounted" (already set aside as a non-counting make).
 function clipCard(clip, kind) {
+  const key = clipKey(clip);
   const el = document.createElement("div");
   el.className = "clip";
   if (kind === "confirmed") el.classList.add("kept");
   else if (kind === "uncounted") el.classList.add("uncounted");
-  else if (state.kept.has(clip.index)) el.classList.add("kept");
-  else if (state.uncounted.has(clip.index)) el.classList.add("uncounted");
+  else if (state.kept.has(key)) el.classList.add("kept");
+  else if (state.uncounted.has(key)) el.classList.add("uncounted");
 
   const badge = clip.verdict
     ? `<span class="badge ${clip.verdict}">${clip.verdict}${clip.score != null ? " " + clip.score.toFixed(2) : ""}</span>`
     : `<span class="badge idx">#${clip.index}</span>`;
+  // In multi-video mode each clip is tagged with its source video so the combined list stays
+  // traceable; single-video clips carry no source and render exactly as before.
+  const source = clip.source
+    ? `<span class="badge srcBadge" title="source video">${clip.source}</span>` : "";
 
   let actions;
   if (kind === "confirmed") {
@@ -1174,31 +1404,32 @@ function clipCard(clip, kind) {
     actions = `<div class="actions"><span class="badge" style="background:var(--uncounted)">not counted</span></div>`;
   } else {
     actions = `<div class="actions">
-         <button class="keepBtn" data-keep="${clip.index}">Keep</button>
-         <button class="denyBtn" data-deny="${clip.index}">Deny</button>
-         <button class="uncountedBtn" data-uncounted="${clip.index}" title="A real-looking make that doesn't count toward the game (warmup / pre-game)">Not counted</button>
+         <button class="keepBtn">Keep</button>
+         <button class="denyBtn">Deny</button>
+         <button class="uncountedBtn" title="A real-looking make that doesn't count toward the game (warmup / pre-game)">Not counted</button>
        </div>`;
   }
 
   el.innerHTML =
     `<video src="${clip.src}" controls preload="metadata"></video>` +
-    `<div class="body"><div class="title">${badge}${clip.name}</div>${actions}</div>`;
+    `<div class="body"><div class="title">${badge}${source}${clip.name}</div>${actions}</div>`;
 
   if (kind === "review") {
-    el.querySelector(".keepBtn").addEventListener("click", () => markClip(clip.index, el, "keep"));
-    el.querySelector(".denyBtn").addEventListener("click", () => markClip(clip.index, el, "deny"));
-    el.querySelector(".uncountedBtn").addEventListener("click", () => markClip(clip.index, el, "uncounted"));
+    el.querySelector(".keepBtn").addEventListener("click", () => markClip(key, el, "keep"));
+    el.querySelector(".denyBtn").addEventListener("click", () => markClip(key, el, "deny"));
+    el.querySelector(".uncountedBtn").addEventListener("click", () => markClip(key, el, "uncounted"));
   }
   return el;
 }
 
-/** Set a review clip to exactly one of keep / deny / uncounted (mutually exclusive). */
-function markClip(index, el, choice) {
+/** Set a review clip to exactly one of keep / deny / uncounted (mutually exclusive).
+ *  *key* is the composite clipKey (session:index, or plain index for single-video). */
+function markClip(key, el, choice) {
   el.classList.remove("kept", "denied", "uncounted");
-  state.kept.delete(index);
-  state.uncounted.delete(index);
-  if (choice === "keep") { state.kept.add(index); el.classList.add("kept"); }
-  else if (choice === "uncounted") { state.uncounted.add(index); el.classList.add("uncounted"); }
+  state.kept.delete(key);
+  state.uncounted.delete(key);
+  if (choice === "keep") { state.kept.add(key); el.classList.add("kept"); }
+  else if (choice === "uncounted") { state.uncounted.add(key); el.classList.add("uncounted"); }
   else { el.classList.add("denied"); }  // deny = neither set; left in review
   refreshConfirmBtn();
 }
@@ -1220,11 +1451,12 @@ function reviewOpen() { return !$("reviewMode").classList.contains("hidden"); }
 /** Update the header, keep/deny state line, and load the current clip's video. */
 function updateReviewStateLine(clip) {
   const stateEl = $("reviewState");
-  const who = state.shooter.get(clip.index);
-  const tag = who ? `  ·  shooter ${shooterLabel(who)}` : "";
-  if (state.kept.has(clip.index)) {
+  const key = clipKey(clip);
+  const who = state.shooter.get(key);
+  const tag = who ? `  ·  shooter ${shooterLabel(who, clip)}` : "";
+  if (state.kept.has(key)) {
     stateEl.textContent = "✓ kept" + tag; stateEl.className = "keep";
-  } else if (state.uncounted.has(clip.index)) {
+  } else if (state.uncounted.has(key)) {
     stateEl.textContent = "⊘ not counted" + tag; stateEl.className = "uncounted";
   } else {
     stateEl.textContent = "· not kept" + tag; stateEl.className = "unmarked";
@@ -1240,7 +1472,7 @@ function renderReviewClip() {
   vid.play().catch(() => {});  // autoplay may be blocked; ignore
   $("reviewHeader").textContent =
     `Clip ${reviewIdx + 1} / ${reviewClips.length} — kept: ${state.kept.size} · not counted: ${state.uncounted.size}`;
-  const tag = state.shooter.get(clip.index) || "";
+  const tag = state.shooter.get(clipKey(clip)) || "";
   $("shooterInput").value = /^\d+$/.test(tag) ? tag : "";  // box mirrors a jersey #, not a roster id
   renderPlayerSelector(clip);
   updateReviewStateLine(clip);
@@ -1281,33 +1513,32 @@ $("playAllBtn").addEventListener("click", openReview);
 // ---- shooter tagging: 0-5 roster player selector + jersey text box -------
 // state.shooter holds ONE label per clip: a roster id ("p01") from the 0-5 selector OR a
 // typed jersey number from the box (last write wins). Default per clip = unassigned ("none").
-function rosterPlayers() {
-  return (lastSnapshot && lastSnapshot.roster && lastSnapshot.roster.players) || [];
-}
-
-/** Human label for a shooter tag: "p01 (red)" for a roster id, "#23" for a typed jersey. */
-function shooterLabel(tag) {
+/** Human label for a shooter tag: "p01 (red)" for a roster id (resolved against the clip's
+ *  own session roster), "#23" for a typed jersey. */
+function shooterLabel(tag, clip) {
   if (!tag) return "";
-  const p = rosterPlayers().find(p => p.id === tag);
+  const p = rosterForClip(clip).find(p => p.id === tag);
   return p ? `${p.id} (${p.color})` : `#${tag}`;
 }
 
 /** Set (value="" clears) the current clip's shooter tag, then refresh box + chips + state. */
 function setShooterTag(clip, value) {
   const v = value ? String(value).trim() : "";
-  if (v) state.shooter.set(clip.index, v); else state.shooter.delete(clip.index);
+  const key = clipKey(clip);
+  if (v) state.shooter.set(key, v); else state.shooter.delete(key);
   $("shooterInput").value = /^\d+$/.test(v) ? v : "";  // a roster id (p01) leaves the box blank
   renderPlayerSelector(clip);
   updateReviewStateLine(clip);
 }
 
-/** Render the chip row: "0 · none" + one chip per roster player (key 1..N); active highlighted. */
+/** Render the chip row: "0 · none" + one chip per roster player (key 1..N); active highlighted.
+ *  Players come from the clip's OWN session roster, so #2 means p02 in that clip's video. */
 function renderPlayerSelector(clip) {
   const sel = $("playerSelector");
-  const players = rosterPlayers();
+  const players = rosterForClip(clip);
   if (!players.length) { sel.classList.add("hidden"); sel.innerHTML = ""; return; }
   sel.classList.remove("hidden");
-  const tag = state.shooter.get(clip.index) || "";
+  const tag = state.shooter.get(clipKey(clip)) || "";
   const chips = [`<button class="playerChip${tag ? "" : " active"}" data-tag="">0 · none</button>`];
   players.slice(0, 9).forEach((p, i) => {
     const active = tag === p.id ? " active" : "";
@@ -1325,7 +1556,8 @@ $("shooterInput").addEventListener("input", (e) => {
   const clip = reviewClips[reviewIdx];
   if (!clip) return;
   const v = e.target.value.trim();
-  if (v) state.shooter.set(clip.index, v); else state.shooter.delete(clip.index);
+  const key = clipKey(clip);
+  if (v) state.shooter.set(key, v); else state.shooter.delete(key);
   renderPlayerSelector(clip);
   updateReviewStateLine(clip);
 });
@@ -1337,18 +1569,19 @@ document.addEventListener("keydown", (e) => {
   if (tag === "INPUT" || tag === "TEXTAREA" || e.target.isContentEditable) return;
 
   const clip = reviewClips[reviewIdx];
+  const ck = clip ? clipKey(clip) : null;   // composite clip key (session:index)
   const key = e.key.toLowerCase();
   if (key === "k") {
     e.preventDefault();
-    if (clip) { state.kept.add(clip.index); state.uncounted.delete(clip.index); }
+    if (clip) { state.kept.add(ck); state.uncounted.delete(ck); }
     reviewGo(reviewIdx + 1);
   } else if (key === "n") {
     e.preventDefault();
-    if (clip) { state.uncounted.add(clip.index); state.kept.delete(clip.index); }
+    if (clip) { state.uncounted.add(ck); state.kept.delete(ck); }
     reviewGo(reviewIdx + 1);
   } else if (key === "d") {
     e.preventDefault();
-    if (clip) { state.kept.delete(clip.index); state.uncounted.delete(clip.index); }
+    if (clip) { state.kept.delete(ck); state.uncounted.delete(ck); }
     reviewGo(reviewIdx + 1);
   } else if (e.key === " " || e.key === "Spacebar") {
     e.preventDefault();  // don't scroll the page
@@ -1369,7 +1602,7 @@ document.addEventListener("keydown", (e) => {
     // press "2" then "K". A digit past the roster size is ignored.
     e.preventDefault();
     if (clip) {
-      const players = rosterPlayers();
+      const players = rosterForClip(clip);
       const d = parseInt(e.key, 10);
       if (d === 0) setShooterTag(clip, "");
       else if (d <= players.length) setShooterTag(clip, players[d - 1].id);
