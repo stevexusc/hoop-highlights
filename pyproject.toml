@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hoopclips"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Basketball player highlight generator: detect candidate made baskets, human-confirm, assemble reel"
 requires-python = ">=3.10"
 
@@ -14,7 +14,11 @@ hoopclips = "hoopclips.cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.dynamic]
+version = {attr = "hoopclips.__version__"}
+
 [tool.setuptools.package-data]
+"hoopclips" = ["macos_vision_player.swift"]
 "hoopclips.webapp" = ["index.html"]
 
 [tool.pytest.ini_options]

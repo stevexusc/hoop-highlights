@@ -7,7 +7,7 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
-from hoopclips import dataset, doctor, ffmpeg, players
+from hoopclips import dataset, doctor, ffmpeg, player_identity, players
 from hoopclips.detectors import get_detector
 from hoopclips.events import CandidateEvent, load_events, load_video, save_events, video_signature
 
@@ -321,6 +321,22 @@ def associate(video: Path, workdir: Path) -> dict:
     if n_attributed:
         print(f"{n_attributed} clip(s) carry an exact attributed player (reliable path)")
     print(f"next: hoopclips assemble --workdir {workdir} --out reel.mp4 --player <id|color|name>")
+    return payload
+
+
+def match_primary_player(video: Path, workdir: Path, profile: Path) -> dict:
+    """Create review-first Player 1 suggestions for every cut candidate clip."""
+    try:
+        payload = player_identity.suggest_for_clips(video, workdir, profile)
+    except (player_identity.PlayerIdentityError, ffmpeg.FFmpegError) as exc:
+        raise PipelineError(str(exc)) from exc
+    confident = sum(1 for clip in payload["clips"] if clip["verdict"] == "confident")
+    review = len(payload["clips"]) - confident
+    print(
+        f"matched {len(payload['clips'])} clip(s) for {payload['profile']['name']}: "
+        f"{confident} confident, {review} need review → {Path(workdir) / player_identity.MATCH_FILENAME}"
+    )
+    print(f"red-box previews → {Path(workdir) / 'player_matches' / 'tagged'}")
     return payload
 
 

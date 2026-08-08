@@ -5,6 +5,7 @@ __pycache__/
 .pytest_cache/
 out/
 dataset/
+player-profiles/
 *.mp4
 !fixtures/**/*.mp4
 .DS_Store

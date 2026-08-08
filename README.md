@@ -72,6 +72,14 @@ hoopclips assemble --workdir out/ --out sam.mp4 --player p01      # by roster id
 hoopclips assemble --workdir out/ --out sam.mp4 --player jersey-23  # by exact attribution
 #   (no --player → the whole team's confirmed clips, exactly as before)
 
+# reusable, local Player 1 appearance learning (macOS)
+hoopclips learn-player --profile player-profiles/player-1 --name "Player 1 (#15)" \
+  --reference approved-front.jpg --reference approved-back.jpg \
+  --hard-negative previously-wrong-player.jpg
+hoopclips match-player --video next-game.mp4 --workdir next-out/ \
+  --profile player-profiles/player-1
+# → next-out/player_matches.json + red-box previews in next-out/player_matches/tagged/
+
 # fully-local visual detection (no crowd noise needed): scan a fixed rim region
 hoopclips detect --video game.mp4 --detector rim --rim 820,250,140,110 --workdir out/
 #   (offline verify: a local Ollama VLM checks each rim candidate — set HOOPCLIPS_OLLAMA_URL; never a cloud API)
@@ -162,6 +170,22 @@ colors** (frame differencing, pure stdlib) and saves cropped thumbnail evidence 
 of motion and suggests a `confirm --keep` line. A color roster merges same-colored players
 and rank is a presence hint, not attribution — the confirm step stays the precision filter.
 
+### Reusing reviewed Player 1 corrections on future video
+
+On macOS, `learn-player` builds a private local appearance profile from tight crops the
+user has approved. A correction can also supply the previous wrong person as a
+`--hard-negative`; this matters when several players wear similar dark jerseys.
+`match-player` samples three frames around every event in `clips.json`, combines Apple's
+on-device person/pose detection, clothing-color evidence, image feature prints, and hard
+negatives, then writes red-rectangle previews and a machine-readable ranking.
+
+The profile starts in **Learning** mode and `automatic_eligible` remains false. A strong,
+separated match is reported as `confident`; ambiguous, occluded, or same-uniform cases are
+reported as `needs_review`. Neither result changes scorer attribution. Add each confirmed
+correction as another positive crop and its wrong proposal as a hard negative so the local
+profile improves over time. Profile crops live under ignored `player-profiles/` and are not
+uploaded.
+
 `associate` extends this into a per-clip **clip → player(s)** record (`clip_players.json`)
 that `assemble --player` filters on. There are two honest sources, and the README is careful
 not to overstate either:
@@ -199,6 +223,8 @@ documented extension points — see `docs/ARCHITECTURE.md`.
 
 - It does **not** identify the player — you do, in the confirm step (that's minutes of work
   for a rec game, and it's the only approach that's actually reliable; see research in docs).
+- The macOS appearance matcher suggests a player box on sampled frames. It is review-first,
+  does not perform temporal tracking, and never changes scorer attribution automatically.
 - `associate`'s per-clip player presence is a **CV hint** (motion share per roster color), so
   `assemble --player <color>` can include clips that merely *show* that color, and merges
   same-colored players. The exact path is a labeled timestamp (`--player jersey-23`); prefer

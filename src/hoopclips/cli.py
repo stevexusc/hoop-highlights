@@ -5,7 +5,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from hoopclips import __version__, doctor, pipeline, source
+from hoopclips import __version__, doctor, pipeline, player_identity, source
 from hoopclips.detectors import DetectorError
 from hoopclips.events import parse_timecode
 
@@ -119,6 +119,29 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_video_argument(associate)
     associate.add_argument("--workdir", required=True, type=Path)
 
+    learn_player = sub.add_parser(
+        "learn-player",
+        help="create a reusable local Player 1 profile from reviewed crops",
+    )
+    learn_player.add_argument("--profile", required=True, type=Path)
+    learn_player.add_argument("--name", default="Player 1")
+    learn_player.add_argument(
+        "--reference", required=True, action="append", type=Path,
+        help="approved tight player crop; repeat for multiple views",
+    )
+    learn_player.add_argument(
+        "--hard-negative", action="append", type=Path, default=[],
+        help="a previously misidentified player crop; repeat as corrections accumulate",
+    )
+
+    match_player = sub.add_parser(
+        "match-player",
+        help="suggest Player 1 in every candidate clip using a reviewed local profile",
+    )
+    _add_video_argument(match_player)
+    match_player.add_argument("--workdir", required=True, type=Path)
+    match_player.add_argument("--profile", required=True, type=Path)
+
     review = sub.add_parser("review", help="render <workdir>/review.html — all clips on one page")
     review.add_argument("--workdir", required=True, type=Path)
 
@@ -191,6 +214,18 @@ def main(argv: list[str] | None = None) -> int:
             pipeline.rank(args.video, args.workdir)
         elif args.command == "associate":
             pipeline.associate(args.video, args.workdir)
+        elif args.command == "learn-player":
+            profile = player_identity.create_profile(
+                args.profile, args.name, args.reference,
+                hard_negatives=args.hard_negative,
+            )
+            print(
+                f"learned {len(profile['references'])} approved view(s) and "
+                f"{len(profile['hard_negatives'])} hard negative(s) → "
+                f"{args.profile / player_identity.PROFILE_FILENAME}"
+            )
+        elif args.command == "match-player":
+            pipeline.match_primary_player(args.video, args.workdir, args.profile)
         elif args.command == "review":
             pipeline.review(args.workdir)
         elif args.command == "verify":

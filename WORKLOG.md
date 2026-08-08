@@ -450,3 +450,21 @@ Browser smoke (Playwright): auto-label → progress polled to done (percent 100,
 rendered → Play all → K kept clip 1 + advanced → D denied clip 2 + auto-exited → state.kept=[1],
 grid shows 1 kept outline, Confirm enabled. Suite 163 → 175 (progress plumbing) → 177 (async jobs);
 client validated via node --check + Playwright. Commits a9921bb, f675aca, 74486e0, 89aefd4.
+
+## 2026-08-09 — Learn Player 1 from corrected boxes
+
+Three explicit visual examples are authoritative: `00:45`, `01:31`, and the sixth player
+from the right at `02:38`. The previously selected airborne player at `02:38` is retained
+as a hard negative.
+
+Added a private, local `player-profiles/player-1` profile and two CLI stages:
+
+- `learn-player` stores approved crops plus corrected hard negatives.
+- `match-player` samples three frames per candidate, uses on-device macOS Vision person/pose
+  proposals, tight occlusion-recovery windows, color histograms, image feature prints, and
+  contrast against hard negatives, then emits red-box previews and `player_matches.json`.
+
+This is review-first appearance matching, not scorer inference or temporal tracking. The profile
+remains `automatic_eligible: false`. Validation on the three authoritative moments ranked the
+correct player first in **3/3** clips; two cleared the conservative separation gate and one stayed
+`needs_review` because another player was visually close.
