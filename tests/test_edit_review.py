@@ -41,3 +41,31 @@ def test_retimed_cannot_be_enabled_accidentally(speed):
 def test_sample_times_do_not_include_exclusive_end():
     item = {**example(), 'end_s': 11.}
     assert review.review_rows({'examples': [item]})[0]['sample_times_s'] == [10., 10.5]
+
+
+def test_fractional_roundoff_never_samples_exclusive_end():
+    item = {**example(), 'start_s': 185.2, 'end_s': 186.8}
+    times = review.review_rows({'examples': [item]}, 1/15)[0]['sample_times_s']
+    assert all(t < item['end_s'] for t in times)
+    assert len(times) == 24
+    assert times[-1] == pytest.approx(186.7333333333)
+
+
+def test_real_crop_review(tmp_path, rim_make_video):
+    import json
+    pillow = pytest.importorskip('PIL.Image')
+    data = {'game_id': 'test', 'sources': [{'id': 's', 'path': str(rim_make_video),
+                                         'size_bytes': rim_make_video.stat().st_size}],
+            'examples': [{**example(), 'start_s': 0., 'end_s': .15}]}
+    out = tmp_path/'review'
+    review.prepare(data, out, .1, (0, 0, 30, 30))
+    manifest = json.loads((out/'annotations.json').read_text())
+    assert manifest['crop_xywh'] == [0, 0, 30, 30]
+    assert manifest['annotations'][0]['sample_times_s'] == [0., .1]
+    with pillow.open(out/'edit-01.jpg') as image:
+        assert image.size == (1920, 292)
+    with pytest.raises(FileExistsError):
+        review.prepare(data, out, .1, (0, 0, 30, 30))
+    with pytest.raises(ValueError, match='outside'):
+        review.prepare(data, tmp_path/'invalid', .1, (0, 0, 99999, 99999))
+    assert not (tmp_path/'invalid').exists()

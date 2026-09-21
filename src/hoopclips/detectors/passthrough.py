@@ -551,11 +551,15 @@ def filter_candidates(
     opening: tuple[float, float, float] | None = None,
     retry_fps: float | None = 30.0,
     cached_records: dict[str, dict] | None = None,
+    geometry_at: Callable[[float], tuple[tuple[int, int, int, int], tuple[float, float, float]]] | None = None,
 ) -> list[CandidateEvent]:
     """Refine observed crossings; retain inconclusive evidence for human review.
 
     Optional opening is (left, right, plane_y) in source pixels, independent of crop.
     keep_uncertain=False is an explicit verified-only experiment, never the default.
+    Optional geometry_at selects source-local geometry at each trigger, for offline
+    calibration experiments. All proposals still participate in crossing ownership.
+    Dynamic geometry bypasses cached classifications to avoid stale calibration reuse.
     """
     video = Path(video)
     if not all(math.isfinite(v) and v >= 0 for v in (pre, post, expanded_pre, expanded_post)) or fps <= 0 or not math.isfinite(fps):
@@ -577,7 +581,16 @@ def filter_candidates(
         binary = None
     out: list[CandidateEvent] = []
     for index, event in enumerate(events):
-        cached = (cached_records or {}).get(event.proposal_id)
+        if geometry_at is not None:
+            event_box, opening = geometry_at(event.t)
+            box = analysis_box(event_box, dims)
+            a, b, y = opening
+            if not (all(math.isfinite(v) for v in opening) and box[0] <= a < b <= box[0]+box[2]
+                    and box[1] < y < box[1]+box[3]):
+                raise ValueError('hoop opening must lie inside the analysis crop')
+            plane, left, gate_width = y-box[1], a-box[0], b-a
+            scale_height = gate_width / 2
+        cached = (cached_records or {}).get(event.proposal_id) if geometry_at is None else None
         if cached is not None:
             if cached["included"]:
                 out.append(CandidateEvent(**cached["event"]))

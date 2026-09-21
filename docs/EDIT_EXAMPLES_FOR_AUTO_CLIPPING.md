@@ -172,3 +172,27 @@ Omit `--source-id` for all sources. The tool preserves uncertain events, saves d
 and compares all-event versus verified-only plans using the same 2-second lead-in and
 20-second merge cap. Reference intervals are consulted only for scoring. Existing output
 directories are refused. This is an offline experiment, not a production behavior change.
+
+### Camera movement and dense rim review
+
+Calibration entries may use `checkpoints` instead of a single `box`/`opening`:
+
+```json
+{"checkpoints": [
+  {"at_s": 0, "box": [780,392,112,98], "opening": [808,860,436]},
+  {"at_s": 60, "box": [812,430,112,98], "opening": [840,890,474]}
+]}
+```
+
+Times are source-local, strictly increasing and must start at zero. The latest checkpoint
+at or before a candidate trigger is held throughout that candidate's analysis. Pick
+checkpoints from regularly sampled source frames, not basket labels. Camera movement
+inside an analysis window is not corrected. Geometry changes bypass verification caches;
+they do not partition the proposal list or bypass nearest-proposal ownership checks.
+
+For close-up review, `prepare_edit_review.py` accepts `--crop X Y WIDTH HEIGHT` and
+`--step 0.0666666667`. Crops are validated against original dimensions and keep their
+aspect ratio in sheets; metadata retains crop and source-time sampling details.
+This is a review aid, not an automatic labeler. Basket timestamps inferred from sheets
+are approximate and player attribution must be checked in full-frame footage.
+See [calibration pilot results](../benchmarks/CALIBRATION_PILOT_20260922.md).

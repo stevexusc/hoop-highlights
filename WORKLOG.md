@@ -695,3 +695,38 @@ training eligibility, or other-game profiles were changed. Fast-forward edits 8/
 remain excluded. Validated both JSON files, matching target numbers, unconfirmed
 semantic labels and preserved exclusions; no detector behavior change. Local
 commit only, no push.
+
+### 2026-09-22 — Recover a missed basket with source-local calibration
+
+Resumed September's black/red #32 task. The continuation pointer still referenced
+August's #15 work; inspected it but retained current September commits/user scope
+and did not alter older game outputs. Followed evidence-first/private-data guidance.
+
+Added opt-in `CalibrationSchedule` and per-trigger geometry to trajectory verification.
+Strictly validates source-local checkpoints beginning at zero, finite ordered times,
+box bounds and opening coordinates. Dynamic geometry bypasses cached classifications;
+all proposals still compete for crossings across checkpoint boundaries. Production
+callers remain static/unchanged. Added dense aspect-preserving crop review and fixed
+floating-point sampling at the exclusive interval end.
+
+Inspected uniform 60-second source frames (0 through 480), then calibrated checkpoints
+at 0 and 60 independently of target edit times. Ran all 42 original 0087 proposals:
+accepted crossings increase 3 -> 10; the existing 185.8s proposal now crosses at
+186.007837s. Dense 15fps rim review independently shows that basket around
+186.000–186.133s. AI observation only; no shooter identity or human training truth
+was manufactured. Edit 1's reviewed subsection remains inconclusive for a make.
+
+All-event selected coverage remains 95.478%, with 27 planned clips / 358.694 seconds.
+Verified-only improves 0 -> 51.328% selected coverage and 0/2 -> 1/2 edits >=90%, but
+still loses most of edit 1: keep uncertain events and do not enable strict filtering.
+No full-game candidate reduction, scorer-identification success or holdout accuracy
+claim. See `benchmarks/CALIBRATION_PILOT_20260922.md` for exact geometry and caveats.
+
+Validation: 368 tests passed in 94.98s, including original-source crossing regression.
+Final sampling-roundoff adjustment additionally passed all 11 review-tool tests and
+actual original-source crop extraction (24 frames with no exclusive-end sample).
+Tests cover malformed geometry/times, checkpoint boundaries, cache bypass, crossing
+ownership, uncertain retention, real crop rendering and overwrite refusal.
+Private frames/calibration/observations/results remain ignored. Local commit only;
+no push. Remaining task: event/player review across all 13 selections and calibration
+evaluation on remaining sources, then a separate-game evaluation.

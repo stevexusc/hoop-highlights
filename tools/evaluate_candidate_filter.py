@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 from hoopclips import ffmpeg
+from hoopclips.calibration import CalibrationSchedule
 from hoopclips.clip_examples import score
 from hoopclips.clip_plan import merge_overlapping_clips
 from hoopclips.detectors.passthrough import filter_candidates
@@ -36,12 +37,16 @@ def main():
         proposals = [CandidateEvent(**{k: v for k, v in row.items() if k != 'source_id'})
                      for row in events if row['source_id'] == key]
         geometry = calibration[key]
+        dims = ffmpeg.probe_dimensions(path)
+        schedule = CalibrationSchedule(geometry, dims)
+        initial_box, initial_opening = schedule(0)
         def record(row):
             diagnostics.append({'source_id': key, **row})
             print(f"{source['name']}: {len(diagnostics)} {row['reason']}", flush=True)
         duration = ffmpeg.probe_duration(path)
-        results = filter_candidates(path, proposals, tuple(geometry['box']), duration,
-                                    ffmpeg.probe_dimensions(path), opening=tuple(geometry['opening']),
+        results = filter_candidates(path, proposals, initial_box, duration,
+                                    dims, opening=initial_opening,
+                                    geometry_at=schedule if 'checkpoints' in geometry else None,
                                     keep_uncertain=True, diagnostics_cb=record)
         refined.extend({'source_id': key, **asdict(event)} for event in results)
         clips.extend({'source_id': key, 'start_s': max(0, event.anchor_t-4),
@@ -59,7 +64,7 @@ def main():
         reports[policy] = {**score(targets, plan), 'clip_count': len(plan['clips'])}
         (args.out / f'{policy}-plan.json').write_text(json.dumps(plan, indent=2)+'\n')
     for name, value in [('events', refined), ('diagnostics', diagnostics), ('report', {
-            'scope': 'whole sources, development only; static first-frame geometry',
+            'scope': 'whole sources, development only; supplied geometry (static or source-local checkpoints)',
             'input_sha256': {name: hashlib.sha256(path.read_bytes()).hexdigest()
                              for name, path in [('examples', args.examples), ('events', args.events),
                                                 ('calibration', args.calibration)]},
