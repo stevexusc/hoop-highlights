@@ -3,7 +3,13 @@ predicate from the IDEA-001 frame audit, and timeline → events post-processing
 import pytest
 
 from hoopclips.detectors import DetectorError
-from hoopclips.detectors.rim import RimDetector, Sample, is_ball_pixel, parse_rim_spec
+from hoopclips.detectors.rim import (
+    RimDetector,
+    Sample,
+    is_ball_candidate_pixel,
+    is_ball_pixel,
+    parse_rim_spec,
+)
 
 
 # --- parse_rim_spec -------------------------------------------------------------
@@ -41,9 +47,15 @@ def test_parse_rim_spec_rejects_malformed(bad):
     ((100, 60, 20), False),    # too dark (r < 128)
     ((240, 130, 60), False),   # too bright (r > 220)
     ((180, 150, 140), False),  # washed-out skin tone (r − b < 50)
+    ((190, 165, 120), False),  # beige gym wall (r − b large, but r − g small)
 ])
 def test_is_ball_pixel(rgb, expected):
     assert is_ball_pixel(*rgb) is expected
+
+
+def test_candidate_seed_accepts_current_red_white_ball_panel():
+    assert is_ball_candidate_pixel(238, 48, 45)
+    assert not is_ball_candidate_pixel(220, 220, 220)
 
 
 # --- events_from_timeline -------------------------------------------------------
@@ -94,3 +106,46 @@ def test_threshold_rides_on_the_median_when_the_rim_itself_reads_orange():
     spike = [30] * 20 + [200] + [30] * 29
     events = detector.events_from_timeline(_samples(spike), BOX_AREA)
     assert len(events) == 1 and events[0].t == pytest.approx(2.0)
+
+
+def test_threshold_adapts_to_frequent_compression_noise():
+    # Repeated moderate fluctuations should not become dozens of candidates; the rare
+    # ball-sized peak must still survive above the video's own 98th-percentile floor.
+    counts = [30 + (i % 20) for i in range(2000)] + [180]
+    events = RimDetector().events_from_timeline(_samples(counts), BOX_AREA)
+    assert len(events) == 1
+    assert events[0].t == pytest.approx(200.0)
+
+
+def test_threshold_uses_local_baseline_for_make_during_darker_game_period():
+    # Regression shape from the verified 01:31 make in the 2026-08-02 game. Its
+    # 260→323 local rise was below the old whole-game threshold because brighter later
+    # periods dominated the global median. The whole-hoop box was 165×60 pixels.
+    counts = [500] * 1000 + [260] * 300 + [500] * 1000
+    counts[1100:1102] = [308, 323]
+
+    events = RimDetector().events_from_timeline(_samples(counts), 165 * 60)
+
+    assert any(event.t == pytest.approx(110.1) for event in events)
+
+
+def test_short_temporal_pulse_reaches_tracker_below_noise_percentile():
+    # Regression shape from the verified 02:38 red/white-ball make. A sustained noisy
+    # period raises the 98th-percentile floor to 336, but the real event is a short
+    # 291→331→299 pulse and must still become a proposal for trajectory verification.
+    counts = [291] * 2000
+    counts[500:570] = [336] * 70
+    counts[1581:1584] = [283, 331, 299]
+
+    events = RimDetector().events_from_timeline(_samples(counts), 165 * 60)
+
+    assert any(event.t == pytest.approx(158.2) for event in events)
+
+
+def test_temporal_pulse_route_rejects_a_sustained_exposure_step():
+    counts = [291] * 2000
+    counts[1000:1020] = [331] * 20
+
+    events = RimDetector().events_from_timeline(_samples(counts), 165 * 60)
+
+    assert events == []

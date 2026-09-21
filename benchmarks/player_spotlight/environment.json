@@ -1,0 +1,23 @@
+{
+  "recorded": "2026-07-27",
+  "machine": {
+    "model_name": "MacBook Pro",
+    "model_identifier": "Mac17,8",
+    "chip": "Apple M5 Pro",
+    "cpu_cores": 18,
+    "memory_gb": 64,
+    "architecture": "arm64"
+  },
+  "os": {
+    "name": "macOS",
+    "version": "26.5.1",
+    "build": "25F80",
+    "darwin": "25.5.0"
+  },
+  "runtime": {
+    "python": "3.14.6",
+    "ffmpeg": "8.1.2",
+    "ffprobe": "8.1.2"
+  },
+  "notes": "Identifiers unique to the physical machine are deliberately omitted. Tracker package and model versions belong in each arm result."
+}

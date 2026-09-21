@@ -8,7 +8,7 @@
   :root {
     --bg: #fafafa; --card: #fff; --ink: #1c1c1e; --muted: #6b6b70;
     --line: #e2e2e6; --accent: #1565c0; --likely: #2e7d32; --unsure: #b26a00;
-    --unlikely: #757575; --keep: #2e7d32; --deny: #b00020;
+    --unlikely: #757575; --keep: #2e7d32; --deny: #b00020; --unavailable: #6750a4;
   }
   * { box-sizing: border-box; }
   body {
@@ -19,7 +19,12 @@
     padding: 1.2rem 1.5rem; border-bottom: 1px solid var(--line);
     background: var(--card); position: sticky; top: 0; z-index: 5;
   }
-  header h1 { margin: 0; font-size: 1.3rem; }
+  header h1 { margin: 0; font-size: 1.3rem; display: flex; align-items: center; gap: 0.5rem; }
+  #appVersion {
+    padding: 0.12rem 0.42rem; border: 1px solid var(--line); border-radius: 999px;
+    color: var(--muted); background: var(--bg); font-size: 0.68rem; font-weight: 650;
+    letter-spacing: 0.02em;
+  }
   header p { margin: 0.25rem 0 0; color: var(--muted); font-size: 0.9rem; }
   main { padding: 1.5rem; max-width: 1100px; margin: 0 auto; }
   section { margin-bottom: 2rem; }
@@ -57,23 +62,20 @@
   button:disabled { opacity: 0.5; cursor: not-allowed; }
   .row { display: flex; gap: 0.6rem; align-items: center; flex-wrap: wrap; margin-top: 1rem; }
 
-  .gallery { display: flex; gap: 1rem; flex-wrap: wrap; }
-  .player {
-    background: var(--card); border: 1px solid var(--line); border-radius: 10px;
-    padding: 0.6rem; width: 150px; text-align: center;
-  }
-  .player img { width: 100%; height: 90px; object-fit: cover; border-radius: 6px; background: #ddd; }
-  .player .name { font-weight: 600; margin-top: 0.4rem; font-size: 0.9rem; }
-  .player .meta { color: var(--muted); font-size: 0.8rem; }
-  .player .hint { color: var(--unsure); font-size: 0.72rem; margin-top: 0.2rem; }
-
   .clips { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 1rem; }
+  #reelOrderPanel { margin-top: 1.2rem; padding: 0.9rem; border: 1px solid var(--line); border-radius: 10px; background: #f7f9ff; }
+  #reelOrderPanel h3 { margin: 0; font-size: 0.95rem; }
+  #reelOrderHint { margin: 0.3rem 0 0.75rem; color: var(--muted); font-size: 0.84rem; }
+  #reelOrder .clip { cursor: grab; }
+  #reelOrder .clip.dragging { opacity: 0.45; }
+  #reelOrder .clip.drop-target { outline: 3px solid var(--accent); }
   .clip {
     background: var(--card); border: 1px solid var(--line); border-radius: 10px;
     overflow: hidden; display: flex; flex-direction: column;
   }
   .clip.kept { outline: 2px solid var(--keep); }
   .clip.denied { opacity: 0.5; }
+  .clip.unavailable { outline: 2px solid var(--unavailable); opacity: 0.78; }
   .clip video { width: 100%; display: block; background: #000; }
   .clip .body { padding: 0.6rem 0.7rem; }
   .clip .title { font-size: 0.85rem; font-weight: 600; }
@@ -85,11 +87,23 @@
   .badge.unsure { background: var(--unsure); }
   .badge.unlikely { background: var(--unlikely); }
   .badge.idx { background: #555; }
+  .badge.highlight { background: var(--unavailable); }
   .clip .actions { display: flex; gap: 0.5rem; margin-top: 0.6rem; }
   .clip .actions button { flex: 1; padding: 0.4rem; font-size: 0.85rem; }
   .keepBtn { background: var(--keep); }
   .denyBtn { background: #f1f1f4; color: var(--deny); }
-  .clip.kept .keepBtn, .clip.denied .denyBtn { box-shadow: inset 0 0 0 2px rgba(0,0,0,.25); }
+  .unavailableBtn { background: #eee9fa; color: var(--unavailable); }
+  .clip.kept .keepBtn, .clip.denied .denyBtn, .clip.unavailable .unavailableBtn {
+    box-shadow: inset 0 0 0 2px rgba(0,0,0,.25);
+  }
+  #assemblePlayer {
+    font: inherit; border: 1px solid var(--line); border-radius: 8px;
+    padding: 0.5rem 0.65rem; background: var(--card); color: var(--ink);
+  }
+  #primaryPlayerName {
+    font: inherit; border: 1px solid var(--line); border-radius: 8px;
+    padding: 0.5rem 0.65rem; min-width: 14rem;
+  }
 
   #status {
     font-size: 0.85rem; color: var(--muted); margin-top: 0.5rem; white-space: pre-wrap;
@@ -140,31 +154,37 @@
     padding: 0.25rem 0.55rem; border-radius: 6px; font-weight: 600;
   }
   .speed-control button.active { background: var(--accent); color: #fff; }
+  #labelerPartControls { display: flex; align-items: center; gap: 0.35rem; }
+  #labelerPartControls select { max-width: 230px; font-size: 0.78rem; }
+  #labelerPartControls button { padding: 0.25rem 0.5rem; font-size: 0.78rem; }
   #labelerBody {
-    display: flex; gap: 0; min-height: 200px;
+    display: flex; gap: 0; min-height: 200px; align-items: flex-start;
   }
   #videoWrap { position: relative; display: inline-block; flex: 1; min-width: 0; }
   #labelVideo {
     flex: 1; min-width: 0; display: block; background: #000;
     max-height: 420px; width: 100%;
   }
-  #rimBox {
+  #rimBox, #rimBoxAlt {
     position: absolute; border: 2px solid #ff7a00; background: rgba(255,122,0,0.12);
     cursor: move; pointer-events: auto; box-sizing: border-box;
   }
-  #rimBox.hidden { display: none; }
-  #rimHandle {
+  #rimBoxAlt { border-color: #00a6ff; background: rgba(0,166,255,0.12); }
+  #rimBox.hidden, #rimBoxAlt.hidden { display: none; }
+  #rimHandle, #rimHandleAlt {
     position: absolute; right: -7px; bottom: -7px; width: 14px; height: 14px;
     background: #ff7a00; border-radius: 3px; cursor: nwse-resize;
   }
-  #rimLabel {
+  #rimHandleAlt { background: #00a6ff; }
+  #rimLabel, #rimLabelAlt {
     position: absolute; top: -18px; left: 0; font-size: 0.7rem; color: #fff;
     background: rgba(255,122,0,0.9); padding: 0 4px; border-radius: 3px;
   }
+  #rimLabelAlt { background: rgba(0,166,255,0.9); }
   #marksSidebar {
     width: 180px; flex-shrink: 0; border-left: 1px solid var(--line);
     padding: 0.6rem 0.7rem; font-size: 0.82rem; color: var(--muted);
-    overflow-y: auto; font-style: italic;
+    min-height: 0; max-height: 420px; overflow-y: auto; font-style: italic;
   }
   #exportRow {
     padding: 0.5rem 0.7rem; border-top: 1px solid var(--line);
@@ -195,31 +215,40 @@
   #reviewState { font-size: 0.95rem; font-weight: 700; }
   #reviewState.keep { color: #6cdb83; }
   #reviewState.deny { color: #ff7a8a; }
+  #reviewState.unavailable { color: #b3a7ff; }
   #reviewState.unmarked { color: #c7c7cc; }
+  #playerSelector, #targetSelector {
+    display: flex; flex-wrap: wrap; gap: 0.4rem; justify-content: center;
+  }
+  .playerChip {
+    border: 1px solid #4a4a52; background: #2a2a30; color: #d8d8de;
+    border-radius: 999px; padding: 0.2rem 0.65rem; font-size: 0.82rem;
+  }
+  .playerChip.active { background: var(--accent); border-color: var(--accent); color: #fff; }
   #reviewHint { color: #b6b6bd; font-size: 0.82rem; text-align: center; }
 </style>
 </head>
 <body>
 <header>
   <div id="headerRow">
-    <h1>hoopclips</h1>
+    <h1>hoopclips <span id="appVersion" aria-label="Application version">v…</span></h1>
     <div id="toolbar">
       <button id="clearBtn" class="secondary" title="Clear clips, labels and the reel — keep the loaded video so you can re-label it">Clear &amp; re-label</button>
       <button id="startOverBtn" class="secondary" title="Clear everything including the loaded video — back to the start">Start over</button>
     </div>
   </div>
-  <p>Drop a game video, paste the made-basket times, confirm the clips that show your player, assemble the reel.</p>
+  <p>Drop one or more game videos, find made baskets, then collect Player 1 (#15) shots and assists.</p>
 </header>
 
 <main>
   <section id="uploadSection">
     <h2>1 · Game video + timestamps</h2>
     <div id="drop">
-      <strong>Drop a video file here</strong> (or click to choose)<br>
-      <span>mp4 / mov / webm — a Drive link? download it first, then drop the file.</span>
+      <strong>Drop one or more video files here</strong> (or click to choose)<br>
+      <span>mp4 / mov / webm — multiple parts are combined in drop order.</span>
       <div id="fileName"></div>
     </div>
-    <input type="file" id="fileInput" class="hidden" accept="video/*">
+    <input type="file" id="fileInput" class="hidden" accept="video/*" multiple>
 
     <label class="field" for="timestamps">
       Made-basket times — one per line, <code>seconds</code> or <code>mm:ss</code>
@@ -232,6 +261,11 @@
     <div id="labelerPanel" class="hidden">
       <div class="labeler-header">
         <span>Label the game</span>
+        <div id="labelerPartControls" class="hidden">
+          <button id="labelerPrevPart" class="secondary" type="button" title="Previous video">←</button>
+          <select id="labelerPartSelect" aria-label="Video part"></select>
+          <button id="labelerNextPart" class="secondary" type="button" title="Next video">→</button>
+        </div>
         <div class="speed-control">
           <span>Speed:</span>
           <button id="speed1x" class="active" data-rate="1">1×</button>
@@ -244,10 +278,13 @@
         <div id="videoWrap">
           <video id="labelVideo" controls></video>
           <div id="rimBox" class="hidden"><div id="rimLabel">hoop</div><div id="rimHandle"></div></div>
+          <div id="rimBoxAlt" class="hidden"><div id="rimLabelAlt">hoop 2</div><div id="rimHandleAlt"></div></div>
         </div>
         <div id="marksSidebar">Marks will appear here.</div>
       </div>
       <div id="exportRow">
+        <button id="markMakeBtn" disabled>Mark made (M)</button>
+        <button id="markOpponentBtn" class="secondary" disabled>Opponent (O)</button>
         <button id="exportCsvBtn" class="secondary" disabled>Export labels.csv</button>
         <button id="copyClipboardBtn" class="secondary" disabled>Copy to clipboard</button>
       </div>
@@ -255,7 +292,10 @@
     </div>
 
     <div class="row">
-      <button id="autoLabelBtn" disabled>Auto-label (find makes)</button>
+      <button id="autoLabelBtn" disabled>Auto-label shots</button>
+      <button id="markShortBtn" class="secondary" disabled>Mark shots manually</button>
+      <button id="secondHoopBtn" class="secondary" disabled>Add hoop 2</button>
+      <label><input id="includeAttempts" type="checkbox"> Include missed attempts</label>
     </div>
     <div class="row">
       <button id="processBtn" disabled>Detect + cut clips</button>
@@ -267,20 +307,42 @@
     </div>
   </section>
 
-  <section id="rosterSection" class="hidden">
-    <h2>2 · Players on court (roster)</h2>
-    <div id="gallery" class="gallery"></div>
-  </section>
-
   <section id="clipsSection" class="hidden">
-    <h2>3 · Confirm the clips that show your player</h2>
-    <p class="empty" id="clipsHint">Click <strong>Keep</strong> or <strong>Deny</strong> on each clip, then confirm.</p>
+    <h2>2 · Confirm Player 1 (#15) highlights</h2>
+    <p class="empty" id="clipsHint">Keep, deny, or mark a clip unavailable. Untouched kept clips use the project Primary player unless an imported scorekeeper event names someone else.</p>
+    <div class="row">
+      <label for="shotReviewFilter">Show</label>
+      <select id="shotReviewFilter">
+        <option value="all">All candidates</option>
+        <option value="verified_make">Tracked baskets</option>
+        <option value="uncertain">Uncertain shots</option>
+      </select>
+      <span id="shotReviewCounts"></span>
+    </div>
+    <div class="row">
+      <label for="primaryPlayerName">Primary player</label>
+      <input id="primaryPlayerName" maxlength="80" placeholder="Primary player (optional name)">
+      <button id="savePrimaryBtn" class="secondary">Save name</button>
+      <span id="primaryStatus"></span>
+    </div>
     <div id="clips" class="clips"></div>
     <div class="row">
       <button id="playAllBtn" class="secondary" disabled>▶ Play all</button>
-      <button id="confirmBtn" disabled>Confirm kept clips</button>
+      <button id="confirmBtn" disabled>Save review decisions</button>
+      <select id="assemblePlayer" aria-label="Player to assemble">
+        <option value="all">All confirmed clips</option>
+        <option value="p00">Primary player</option>
+        <option value="p01">Player 1</option><option value="p02">Player 2</option>
+        <option value="p03">Player 3</option><option value="p04">Player 4</option>
+        <option value="p05">Player 5</option>
+      </select>
       <button id="assembleBtn" class="secondary" disabled>Assemble reel</button>
       <span id="actionStatus"></span>
+    </div>
+    <div id="reelOrderPanel" class="hidden">
+      <h3>Reel order</h3>
+      <p id="reelOrderHint">Drag confirmed clips into the order you want in the reel.</p>
+      <div id="reelOrder" class="clips"></div>
     </div>
   </section>
 
@@ -289,12 +351,14 @@
       <div id="reviewHeader"></div>
       <video id="reviewVideo" controls autoplay></video>
       <div id="reviewState"></div>
-      <div id="reviewHint">K keep · D deny · ␣ replay · ← prev · → next · Esc exit</div>
+      <div id="targetSelector"></div>
+      <div id="playerSelector"></div>
+      <div id="reviewHint">S #15 made shot · A #15 assist · X not a #15 highlight · K keep · D deny · N not available · 0 Primary · 1–5 override scorer · ␣ replay · ← prev · → next · Esc exit</div>
     </div>
   </div>
 
   <section id="reelSection" class="hidden">
-    <h2>4 · Highlight reel</h2>
+    <h2>3 · Highlight reel</h2>
     <div id="reelWrap"></div>
     <p><a class="download" id="reelDownload" href="/reel" download="reel.mp4">download reel.mp4</a></p>
   </section>
@@ -302,18 +366,44 @@
 
 <script>
 const $ = (id) => document.getElementById(id);
-const state = { file: null, kept: new Set(), confirmedIndices: new Set() };
+const escapeHTML = (value) => String(value).replace(/[&<>"']/g, ch => ({
+  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+})[ch]);
+const DEFAULT_PLAYER = "p00";
+const state = {
+  file: null,
+  files: [],
+  rimBoxes: [],
+  rimBoxesAutoDetected: [],
+  rimAltBoxes: [],
+  rimAltBoxesAutoDetected: [],
+  kept: new Set(),
+  denied: new Set(),
+  unavailable: new Set(),
+  confirmedIndices: new Set(),
+  scorerOverride: new Map(),  // absent means imported scorer or the p00 project default
+  targetHighlight: new Map(),  // clip index → shot/assist/none for Player 1 (#15)
+};
 
 // module-level object URL for the labeler video (revoked on reassign)
 let labelerObjectURL = null;
 
 // ---- marks state (labeler) -----------------------------------------------
-// Each mark: { t: Number (seconds), note: "make" | "opponent" }
+// Each mark: { t: combined seconds, localT: part seconds, part, note }
 let marks = [];
+const MANUAL_MARK_EARLY_SECONDS = 0.2;
+let manualMarking = false;
+let labelerPartIndex = 0;
+let manualPartDurations = [];
+let manualPartOffsets = [];
+let manualTimelinePromise = null;
 
 // ---- rim box state (auto-label) -------------------------------------------
 // The hoop box in VIDEO pixels (or null when none). Displayed px = video px * scale.
 let rimBoxVid = null;
+let rimBoxAutoDetected = false;
+let rimBoxAltVid = null;
+let rimBoxAltAutoDetected = false;
 
 /** Clamp a box to the frame: size first (min 8px, max frame), then position; rounded ints. */
 function clampBox(b, W, H) {
@@ -321,7 +411,8 @@ function clampBox(b, W, H) {
   const h = Math.max(8, Math.min(b.h, H));
   const x = Math.max(0, Math.min(b.x, W - w));
   const y = Math.max(0, Math.min(b.y, H - h));
-  return { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) };
+  return { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h),
+    ...(b.opening ? {opening: b.opening.slice()} : {}) };
 }
 
 /**
@@ -338,24 +429,43 @@ function videoFitRect() {
   return { s, offX: (cw - vw * s) / 2, offY: (ch - vh * s) / 2 };
 }
 
-/** Position the #rimBox overlay from rimBoxVid (video px → display px), or hide it. */
-function renderRimBox() {
-  const box = $("rimBox");
-  if (!rimBoxVid) { box.classList.add("hidden"); return; }
+function renderOneRimBox(elementId, boxVid) {
+  const box = $(elementId);
+  if (!boxVid) { box.classList.add("hidden"); return; }
   const { s, offX, offY } = videoFitRect();
-  box.style.left = (offX + rimBoxVid.x * s) + "px";
-  box.style.top = (offY + rimBoxVid.y * s) + "px";
-  box.style.width = (rimBoxVid.w * s) + "px";
-  box.style.height = (rimBoxVid.h * s) + "px";
+  box.style.left = (offX + boxVid.x * s) + "px";
+  box.style.top = (offY + boxVid.y * s) + "px";
+  box.style.width = (boxVid.w * s) + "px";
+  box.style.height = (boxVid.h * s) + "px";
   box.classList.remove("hidden");
 }
 
+/** Position both hoop overlays from video pixels into the displayed content rect. */
+function renderRimBox() {
+  renderOneRimBox("rimBox", rimBoxVid);
+  renderOneRimBox("rimBoxAlt", rimBoxAltVid);
+}
+
 /** Set the box (clamped to the frame), re-render, refresh the Auto-label button. */
-function setRimBox(b) {
+function setRimBox(b, autoDetected = false) {
   const v = $("labelVideo");
   rimBoxVid = clampBox(b, v.videoWidth, v.videoHeight);
+  rimBoxAutoDetected = autoDetected;
+  state.rimBoxes[labelerPartIndex] = { ...rimBoxVid };
+  state.rimBoxesAutoDetected[labelerPartIndex] = autoDetected;
   renderRimBox();
   if (typeof refreshAutoLabelBtn === "function") refreshAutoLabelBtn();
+  if (typeof refreshSecondHoopBtn === "function") refreshSecondHoopBtn();
+}
+
+function setRimBoxAlt(b, autoDetected = false) {
+  const v = $("labelVideo");
+  rimBoxAltVid = b ? clampBox(b, v.videoWidth, v.videoHeight) : null;
+  rimBoxAltAutoDetected = Boolean(b) && autoDetected;
+  state.rimAltBoxes[labelerPartIndex] = rimBoxAltVid ? { ...rimBoxAltVid } : null;
+  state.rimAltBoxesAutoDetected[labelerPartIndex] = rimBoxAltAutoDetected;
+  renderRimBox();
+  if (typeof refreshSecondHoopBtn === "function") refreshSecondHoopBtn();
 }
 
 /** A sensible default hoop box in the upper-center third (video px). */
@@ -363,8 +473,26 @@ function defaultRimBox(W, H) {
   return clampBox({ x: W * 0.4, y: H * 0.12, w: W * 0.2, h: H * 0.16 }, W, H);
 }
 
+/**
+ * Put a reviewable second-hoop box at the opposite end of a fixed-camera court.
+ * This is only the fallback when colour detection finds one rim.  The 29% / 61%
+ * anchors model the perspective in a typical sideline view; the visible blue box can
+ * still be dragged or resized before processing.
+ */
+function defaultSecondRimBox(W, H, primary) {
+  const primaryCentre = primary.x + primary.w / 2;
+  const centreX = W * (primaryCentre < W / 2 ? 0.61 : 0.29);
+  const width = Math.max(primary.w, W * 0.09);
+  return clampBox({
+    x: centreX - width / 2,
+    y: primary.y,
+    w: width,
+    h: width / AUTO_HOOP_ASPECT,
+  }, W, H);
+}
+
 // ---- rim box drag + resize (pointer events) -------------------------------
-(function wireRimBoxPointer() {
+function wireRimBoxPointer(boxId, handleId, getBox, setBox) {
   let mode = null;        // "move" | "resize" | null
   let startX = 0, startY = 0;
   let startBox = null;
@@ -375,9 +503,9 @@ function defaultRimBox(W, H) {
     const dx = (e.clientX - startX) / s;
     const dy = (e.clientY - startY) / s;
     if (mode === "move") {
-      setRimBox({ x: startBox.x + dx, y: startBox.y + dy, w: startBox.w, h: startBox.h });
+      setBox({ x: startBox.x + dx, y: startBox.y + dy, w: startBox.w, h: startBox.h });
     } else {
-      setRimBox({ x: startBox.x, y: startBox.y, w: startBox.w + dx, h: startBox.h + dy });
+      setBox({ x: startBox.x, y: startBox.y, w: startBox.w + dx, h: startBox.h + dy });
     }
   }
 
@@ -388,22 +516,46 @@ function defaultRimBox(W, H) {
   }
 
   function begin(e, m) {
-    if (!rimBoxVid) return;
+    const current = getBox();
+    if (!current) return;
     e.preventDefault();
     e.stopPropagation();
     mode = m;
     startX = e.clientX; startY = e.clientY;
-    startBox = { ...rimBoxVid };
+    startBox = { ...current };
     window.addEventListener("pointermove", onPointerMove);
     window.addEventListener("pointerup", onPointerUp);
   }
 
-  $("rimBox").addEventListener("pointerdown", (e) => {
-    if (e.target === $("rimHandle")) return;  // handle handles its own pointerdown
+  $(boxId).addEventListener("pointerdown", (e) => {
+    if (e.target === $(handleId)) return;
     begin(e, "move");
   });
-  $("rimHandle").addEventListener("pointerdown", (e) => begin(e, "resize"));
-})();
+  $(handleId).addEventListener("pointerdown", (e) => begin(e, "resize"));
+}
+wireRimBoxPointer("rimBox", "rimHandle", () => rimBoxVid, b => setRimBox(b));
+wireRimBoxPointer("rimBoxAlt", "rimHandleAlt", () => rimBoxAltVid, b => setRimBoxAlt(b));
+
+function refreshSecondHoopBtn() {
+  const button = $("secondHoopBtn");
+  button.disabled = !(state.file && rimBoxVid);
+  button.textContent = rimBoxAltVid ? "Remove hoop 2" : "Add hoop 2";
+}
+
+$("secondHoopBtn").addEventListener("click", () => {
+  const video = $("labelVideo");
+  if (!(video.videoWidth && video.videoHeight && rimBoxVid)) return;
+  if (rimBoxAltVid) {
+    setRimBoxAlt(null);
+    setStatus("status", "hoop 2 removed — only the orange hoop will be scanned");
+  } else {
+    setRimBoxAlt(defaultSecondRimBox(
+      video.videoWidth, video.videoHeight, rimBoxVid
+    ));
+    setStatus("status", "blue hoop 2 box added — drag or resize it if needed");
+  }
+  refreshSecondHoopBtn();
+});
 
 // keep the overlay aligned when the video is responsively resized
 window.addEventListener("resize", renderRimBox);
@@ -411,6 +563,12 @@ window.addEventListener("resize", renderRimBox);
 // ---- rim auto-detection (median frame + orange cluster) -------------------
 const RIM_SAMPLE_FRAMES = 16;
 const RIM_CANVAS_W = 480;
+// A tiny warm component can be the rim's left mounting tab, as happened in the
+// 2026-08-02 game. The detector needs the whole opening plus a little approach/net.
+const MIN_AUTO_RIM_WIDTH_RATIO = 0.05;
+// User-reviewed whole-hoop box: tightly enclose the opening and net exit. In the
+// supplied screenshot this is about 5% of frame width and 2:1, not the backboard.
+const AUTO_HOOP_ASPECT = 2.0;
 
 /**
  * Per-pixel, per-channel temporal median across `frames`.
@@ -442,30 +600,82 @@ function isOrange(r, g, b) {
 }
 
 /**
- * Bounding box of orange pixels in the UPPER 60% of the frame (canvas px),
- * or null if fewer than 6 orange pixels are found.
+ * Find rim-shaped connected components among warm pixels in the upper 60%.
+ *
+ * The old implementation returned one box around *every* warm pixel.  A brown roof
+ * beam, banner, or floor could therefore pull the box away from the hoop.  A rim is a
+ * small, horizontal component; score those components by shape, size, and proximity to
+ * the horizontal centre (the primary basket in fixed-camera footage).
  */
-function orangeClusterBox(pixels, w, h) {
+function orangeClusterBoxes(pixels, w, h) {
   const yMax = Math.floor(h * 0.6);
-  let minX = w, minY = h, maxX = -1, maxY = -1, count = 0;
+  const mask = new Uint8Array(w * yMax);
   for (let y = 0; y < yMax; y++) {
     for (let x = 0; x < w; x++) {
       const i = (y * w + x) * 4;
-      if (isOrange(pixels[i], pixels[i + 1], pixels[i + 2])) {
-        if (x < minX) minX = x;
-        if (y < minY) minY = y;
-        if (x > maxX) maxX = x;
-        if (y > maxY) maxY = y;
-        count++;
-      }
+      if (isOrange(pixels[i], pixels[i + 1], pixels[i + 2])) mask[y * w + x] = 1;
     }
   }
-  if (count < 6) return null;
-  return { x: minX, y: minY, w: maxX - minX + 1, h: maxY - minY + 1 };
+  // A real metal rim is often split into several 2–4 px orange fragments by the
+  // white net, glare, and video compression. Joining only short HORIZONTAL gaps makes
+  // those fragments one rim-width component. Without this, the old code could lock
+  // onto the left mounting tab; its padded box then put the actual hoop at the edge.
+  const MAX_RIM_GAP = 4;  // canvas pixels at the fixed 480 px analysis width
+  for (let y = 0; y < yMax; y++) {
+    const row = y * w;
+    let previous = -1;
+    for (let x = 0; x < w; x++) {
+      if (!mask[row + x]) continue;
+      if (previous >= 0 && x - previous - 1 <= MAX_RIM_GAP) {
+        for (let join = previous + 1; join < x; join++) mask[row + join] = 1;
+      }
+      previous = x;
+    }
+  }
+  const seen = new Uint8Array(mask.length);
+  const candidates = [];
+  for (let seed = 0; seed < mask.length; seed++) {
+    if (!mask[seed] || seen[seed]) continue;
+    const stack = [seed];
+    seen[seed] = 1;
+    let count = 0, minX = w, minY = yMax, maxX = -1, maxY = -1;
+    while (stack.length) {
+      const at = stack.pop(), x = at % w, y = Math.floor(at / w);
+      count++;
+      minX = Math.min(minX, x); maxX = Math.max(maxX, x);
+      minY = Math.min(minY, y); maxY = Math.max(maxY, y);
+      const neighbours = [at - 1, at + 1, at - w, at + w];
+      for (const next of neighbours) {
+        if (next < 0 || next >= mask.length || seen[next] || !mask[next]) continue;
+        const nx = next % w, ny = Math.floor(next / w);
+        if (Math.abs(nx - x) + Math.abs(ny - y) !== 1) continue;
+        seen[next] = 1; stack.push(next);
+      }
+    }
+    const cw = maxX - minX + 1, ch = maxY - minY + 1;
+    const aspect = cw / ch;
+    // At the 480 px analysis width, a real rim is normally 6–48 px wide and
+    // distinctly horizontal. Reject ceiling/floor regions and tiny compression flecks.
+    if (count < 6 || cw < w * 0.012 || cw > w * 0.10 || ch < 2 ||
+        aspect < 2.2 || aspect > 8 || ch > h * 0.06) continue;
+    const centreX = minX + cw / 2;
+    const centrePenalty = Math.abs(centreX - w / 2) / (w / 2);
+    // Roof trusses and banners dominate warm-pixel counts near the top of gym footage.
+    const edgePenalty = minY + ch / 2 < h * 0.20 ? 3 : 0;
+    const score = Math.log1p(count) + aspect * 0.25 - centrePenalty * 2 - edgePenalty;
+    candidates.push({ x: minX, y: minY, w: cw, h: ch, score });
+  }
+  candidates.sort((a, b) => b.score - a.score);
+  return candidates;
+}
+
+function orangeClusterBox(pixels, w, h) {
+  return orangeClusterBoxes(pixels, w, h)[0] || null;
 }
 
 /** Resolve once the video has seeked to time t (seconds). */
 function seekTo(video, t) {
+  if (Math.abs(video.currentTime - t) < 0.001 && video.readyState >= 2) return Promise.resolve();
   return new Promise((resolve) => {
     video.addEventListener("seeked", () => resolve(), { once: true });
     video.currentTime = t;
@@ -475,11 +685,11 @@ function seekTo(video, t) {
 /**
  * Sample RIM_SAMPLE_FRAMES evenly-spaced frames onto a downscaled canvas,
  * take their temporal median, find the persistent orange cluster (the hoop),
- * scale back to video px, pad 30% each side, clamp to the frame.
- * Returns a box in video px, or null if no cluster is found.
+ * scale back to video px, expand around the thin rim to include approach + net, clamp.
+ * Returns up to two spatially separated hoop boxes in video pixels.
  */
-async function autoDetectRimBox(video) {
-  if (!isFinite(video.duration)) return null;
+async function autoDetectRimBoxes(video) {
+  if (!isFinite(video.duration)) return [];
   const scale = RIM_CANVAS_W / video.videoWidth;
   const cw = RIM_CANVAS_W;
   const ch = Math.round(video.videoHeight * scale);
@@ -493,17 +703,35 @@ async function autoDetectRimBox(video) {
     frames.push(ctx.getImageData(0, 0, cw, ch).data.slice());
   }
   const med = medianFrame(frames);
-  const box = orangeClusterBox(med, cw, ch);
-  if (!box) return null;
-  // canvas px → video px
-  const vx = box.x / scale, vy = box.y / scale;
-  const vw = box.w / scale, vh = box.h / scale;
-  // pad 30% on each side
-  const padded = {
-    x: vx - vw * 0.3, y: vy - vh * 0.3,
-    w: vw * 1.6, h: vh * 1.6,
-  };
-  return clampBox(padded, video.videoWidth, video.videoHeight);
+  const components = orangeClusterBoxes(med, cw, ch);
+  if (!components.length) return [];
+  const chosen = [];
+  for (const component of components) {
+    const centre = component.x + component.w / 2;
+    if (chosen.every(existing =>
+      Math.abs(centre - (existing.x + existing.w / 2)) >= cw * 0.18
+    )) chosen.push(component);
+    if (chosen.length === 2) break;
+  }
+  return chosen.map(box => {
+    const vx = box.x / scale, vy = box.y / scale;
+    const vw = box.w / scale;
+    const paddedWidth = Math.max(
+      vw * 1.6, video.videoWidth * MIN_AUTO_RIM_WIDTH_RATIO
+    );
+    const paddedHeight = paddedWidth / AUTO_HOOP_ASPECT;
+    return clampBox({
+      x: vx + vw / 2 - paddedWidth / 2,
+      y: vy,
+      w: paddedWidth,
+      h: paddedHeight,
+      opening: [vx, vx + vw, vy + box.h / scale / 2],
+    }, video.videoWidth, video.videoHeight);
+  });
+}
+
+async function autoDetectRimBox(video) {
+  return (await autoDetectRimBoxes(video))[0] || null;
 }
 
 // ---- pure helper functions -----------------------------------------------
@@ -541,6 +769,195 @@ function fmtTime(s) {
   return formatTimecode(s);
 }
 
+/** Keep a long marks list inside the rendered video height instead of stretching it. */
+function syncMarksSidebarHeight() {
+  const videoHeight = Math.round($("labelVideo").getBoundingClientRect().height);
+  if (videoHeight > 0) $("marksSidebar").style.height = `${videoHeight}px`;
+}
+
+// The video changes size after metadata loads, part switches, and window resizes.
+$("labelVideo").addEventListener("loadedmetadata", () => requestAnimationFrame(syncMarksSidebarHeight));
+window.addEventListener("resize", syncMarksSidebarHeight);
+if ("ResizeObserver" in window) {
+  new ResizeObserver(syncMarksSidebarHeight).observe($("labelVideo"));
+}
+
+function currentVideos() {
+  return state.files.length ? state.files : (state.file ? [state.file] : []);
+}
+
+function resetManualMarker() {
+  manualMarking = false;
+  labelerPartIndex = 0;
+  manualPartDurations = [];
+  manualPartOffsets = [];
+  manualTimelinePromise = null;
+  renderManualPartControls();
+  setManualMarkActionState(true);
+  refreshManualMarkBtn();
+}
+
+function markPart(mark) {
+  return Number.isInteger(mark.part) ? mark.part : 0;
+}
+
+function markLocalTime(mark) {
+  if (Number.isFinite(mark.localT)) return mark.localT;
+  const offset = manualPartOffsets[markPart(mark)] || 0;
+  return Math.max(0, mark.t - offset);
+}
+
+function updateMarkTime(mark) {
+  const part = markPart(mark);
+  mark.part = part;
+  mark.localT = markLocalTime(mark);
+  mark.t = (manualPartOffsets[part] || 0) + mark.localT;
+}
+
+function renderManualPartControls() {
+  const videos = currentVideos();
+  const controls = $("labelerPartControls");
+  const select = $("labelerPartSelect");
+  controls.classList.toggle("hidden", !manualMarking || videos.length < 2);
+  select.replaceChildren();
+  videos.forEach((file, index) => {
+    const option = document.createElement("option");
+    option.value = String(index);
+    option.textContent = `Part ${index + 1}: ${file.name}`;
+    option.selected = index === labelerPartIndex;
+    select.append(option);
+  });
+  $("labelerPrevPart").disabled = labelerPartIndex <= 0;
+  $("labelerNextPart").disabled = labelerPartIndex >= videos.length - 1;
+}
+
+function refreshManualMarkBtn() {
+  if (jobPolling) return;
+  $("markShortBtn").disabled = !state.file;
+}
+
+function setManualMarkActionState(disabled) {
+  $("markMakeBtn").disabled = disabled;
+  $("markOpponentBtn").disabled = disabled;
+}
+
+function loadPartDuration(file, index) {
+  if (Number.isFinite(manualPartDurations[index])) {
+    return Promise.resolve(manualPartDurations[index]);
+  }
+  const objectURL = URL.createObjectURL(file);
+  const video = document.createElement("video");
+  video.preload = "metadata";
+  return new Promise((resolve, reject) => {
+    video.addEventListener("loadedmetadata", () => {
+      const duration = video.duration;
+      video.removeAttribute("src");
+      video.load();
+      URL.revokeObjectURL(objectURL);
+      if (!Number.isFinite(duration) || duration <= 0) {
+        reject(new Error(`couldn't read the duration of ${file.name}`));
+        return;
+      }
+      manualPartDurations[index] = duration;
+      resolve(duration);
+    }, { once: true });
+    video.addEventListener("error", () => {
+      URL.revokeObjectURL(objectURL);
+      reject(new Error(`couldn't read ${file.name} in the browser`));
+    }, { once: true });
+    video.src = objectURL;
+    video.load();
+  });
+}
+
+async function ensureManualTimeline() {
+  const videos = currentVideos();
+  if (!videos.length) return [];
+  if (!manualTimelinePromise) {
+    manualTimelinePromise = Promise.all(videos.map(loadPartDuration)).then(durations => {
+      let offset = 0;
+      manualPartOffsets = durations.map(duration => {
+        const result = offset;
+        offset += duration;
+        return result;
+      });
+      return manualPartOffsets;
+    }).catch(err => {
+      manualTimelinePromise = null;
+      throw err;
+    });
+  }
+  return manualTimelinePromise;
+}
+
+async function showLabelerPart(index) {
+  const videos = currentVideos();
+  if (index < 0 || index >= videos.length || index === labelerPartIndex) return;
+  const vid = $("labelVideo");
+  const wasPlaying = !vid.paused;
+  const rate = vid.playbackRate;
+  labelerPartIndex = index;
+  renderManualPartControls();
+  setManualMarkActionState(true);
+  if (labelerObjectURL) URL.revokeObjectURL(labelerObjectURL);
+  labelerObjectURL = URL.createObjectURL(videos[index]);
+  const token = labelerObjectURL;
+  vid.pause();
+  await new Promise((resolve, reject) => {
+    vid.addEventListener("loadedmetadata", resolve, { once: true });
+    vid.addEventListener("error", () => reject(new Error(`couldn't read ${videos[index].name}`)), { once: true });
+    vid.src = token;
+    vid.load();
+  });
+  if (labelerObjectURL !== token) return;
+  manualPartDurations[index] = vid.duration;
+  if (!state.rimBoxes[index]) {
+    const boxes = await autoDetectRimBoxes(vid);
+    if (labelerObjectURL !== token) return;
+    state.rimBoxes[index] = boxes[0] || defaultRimBox(vid.videoWidth, vid.videoHeight);
+    state.rimBoxesAutoDetected[index] = Boolean(boxes[0]);
+    state.rimAltBoxes[index] = boxes[1] || null;
+    state.rimAltBoxesAutoDetected[index] = Boolean(boxes[1]);
+  }
+  setRimBox(state.rimBoxes[index], state.rimBoxesAutoDetected[index]);
+  setRimBoxAlt(state.rimAltBoxes[index], state.rimAltBoxesAutoDetected[index]);
+  await seekTo(vid, 0);
+  vid.playbackRate = rate;
+  if (wasPlaying) vid.play().catch(() => {});
+  setManualMarkActionState(false);
+  setStatus("status", `marking video ${index + 1} of ${videos.length}: ${videos[index].name}`);
+}
+
+async function addManualMark(note) {
+  if (!manualMarking || !state.file) return;
+  setManualMarkActionState(true);
+  try {
+    await ensureManualTimeline();
+    const localT = Math.max(0, $("labelVideo").currentTime - MANUAL_MARK_EARLY_SECONDS);
+    const part = labelerPartIndex;
+    marks.push({ t: manualPartOffsets[part] + localT, localT, part, note });
+    syncMarksToTextarea();
+  } catch (err) {
+    setStatus("status", "error: " + err.message, "error");
+  } finally {
+    setManualMarkActionState(false);
+  }
+}
+
+function startManualMarking() {
+  if (!state.file) return;
+  manualMarking = true;
+  $("labelerPanel").classList.remove("hidden");
+  $("labelerToggle").classList.remove("hidden");
+  $("labelerToggle").textContent = "manual marker ▴";
+  renderManualPartControls();
+  setManualMarkActionState(true);
+  setStatus("status", "manual marking ready — play a video, then click Mark made (or press M)");
+  ensureManualTimeline().then(() => setManualMarkActionState(false)).catch(err => {
+    setStatus("status", "error: " + err.message, "error");
+  });
+}
+
 /** Re-render #marksSidebar from current marks[]. */
 function renderMarks() {
   const hasMarks = marks.length > 0;
@@ -549,14 +966,15 @@ function renderMarks() {
 
   const sidebar = $("marksSidebar");
   if (!hasMarks) {
-    sidebar.innerHTML = '<em>No marks yet.<br>M = make &nbsp; O = opp</em>';
+    sidebar.innerHTML = '<em>No marks yet.<br>Mark made (M) &nbsp; Opponent (O)</em>';
     return;
   }
   sidebar.innerHTML = marks.map((mk, i) =>
     `<div style="margin-bottom:0.55rem;padding-bottom:0.45rem;border-bottom:1px solid var(--line);">
        <div style="display:flex;align-items:center;gap:0.35rem;margin-bottom:0.3rem;">
          <span style="flex:1;font-style:normal;color:var(--ink);">
-           <strong>${fmtTime(mk.t)}</strong><br>
+           <strong>${fmtTime(markLocalTime(mk))}</strong><br>
+           ${currentVideos().length > 1 ? `<span style="color:var(--muted);font-size:0.72rem;">Part ${markPart(mk) + 1} · combined ${fmtTime(mk.t)}</span><br>` : ""}
            <span style="color:var(--muted);font-size:0.78rem;">${mk.note}</span>
          </span>
          <button class="secondary" style="padding:0.15rem 0.4rem;font-size:0.72rem;"
@@ -580,10 +998,11 @@ function renderMarks() {
   ).join("");
 
   sidebar.querySelectorAll("[data-jump]").forEach(btn => {
-    btn.addEventListener("click", () => {
+    btn.addEventListener("click", async () => {
       const idx = Number(btn.dataset.jump);
       const vid = $("labelVideo");
-      vid.currentTime = marks[idx].t;
+      await showLabelerPart(markPart(marks[idx]));
+      vid.currentTime = markLocalTime(marks[idx]);
       vid.play();
     });
   });
@@ -598,16 +1017,19 @@ function renderMarks() {
     btn.addEventListener("click", () => {
       const idx = Number(btn.dataset.nudge);
       const delta = Number(btn.dataset.delta);
-      const vid = $("labelVideo");
-      marks[idx].t = nudge(marks[idx].t, delta, vid.duration || 0);
+      const mark = marks[idx];
+      const duration = manualPartDurations[markPart(mark)] || Infinity;
+      mark.localT = nudge(markLocalTime(mark), delta, duration);
+      updateMarkTime(mark);
       syncMarksToTextarea();
     });
   });
   sidebar.querySelectorAll("[data-replay]").forEach(btn => {
-    btn.addEventListener("click", () => {
+    btn.addEventListener("click", async () => {
       const idx = Number(btn.dataset.replay);
       const vid = $("labelVideo");
-      vid.currentTime = Math.max(0, marks[idx].t - 5);
+      await showLabelerPart(markPart(marks[idx]));
+      vid.currentTime = Math.max(0, markLocalTime(marks[idx]) - 5);
       vid.play();
     });
   });
@@ -621,19 +1043,18 @@ function syncMarksToTextarea() {
   renderMarks();
 }
 
-/** Keydown listener: M/O add marks when labeler is visible. */
+/** Keydown listener: M/O add marks when manual marking is active. */
 document.addEventListener("keydown", (e) => {
   // Ignore when typing in any text field
   const tag = e.target.tagName;
   if (tag === "INPUT" || tag === "TEXTAREA" || e.target.isContentEditable) return;
   // Ignore when labeler panel is not visible
-  if ($("labelerPanel").classList.contains("hidden")) return;
+  if (!manualMarking || $("labelerPanel").classList.contains("hidden")) return;
 
   const key = e.key.toLowerCase();
   if (key === "m" || key === "o") {
-    const note = key === "m" ? "make" : "opponent";
-    marks.push({ t: $("labelVideo").currentTime, note });
-    syncMarksToTextarea();
+    e.preventDefault();
+    addManualMark(key === "m" ? "make" : "opponent");
   }
 });
 
@@ -647,28 +1068,48 @@ const TS_RE = /\.(csv|json)$/i;
 ["dragleave", "drop"].forEach(ev =>
   drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove("drag"); }));
 
-drop.addEventListener("drop", e => {
-  for (const f of e.dataTransfer.files) handleDroppedFile(f);
-});
+drop.addEventListener("drop", e => handleDroppedFiles([...e.dataTransfer.files]));
 drop.addEventListener("click", () => fileInput.click());
 fileInput.addEventListener("change", () => {
-  if (fileInput.files[0]) handleDroppedFile(fileInput.files[0]);
+  if (fileInput.files.length) handleDroppedFiles([...fileInput.files]);
 });
 
-function handleDroppedFile(f) {
-  if (VIDEO_RE.test(f.name) || f.type.startsWith("video/")) {
-    state.file = f;
+function handleDroppedFiles(files) {
+  const videos = files.filter(f => VIDEO_RE.test(f.name) || f.type.startsWith("video/"));
+  const timestampsFile = files.find(f => TS_RE.test(f.name));
+  if (videos.length) selectVideos(videos);
+  if (timestampsFile) selectTimestampsFile(timestampsFile);
+}
+
+function selectVideos(videos) {
+    // Keep the whole ordered selection for upload. `file` remains the first part used
+    // by the in-browser preview/rim selector.
+    state.files = videos;
+    state.file = videos[0];
+    state.rimBoxes = [];
+    state.rimBoxesAutoDetected = [];
+    state.rimAltBoxes = [];
+    state.rimAltBoxesAutoDetected = [];
+    rimBoxVid = null;
+    rimBoxAutoDetected = false;
+    rimBoxAltVid = null;
+    rimBoxAltAutoDetected = false;
+    resetManualMarker();
+    renderRimBox();
+    refreshSecondHoopBtn();
     // A fresh video means we'll label it in-browser; drop any stale dropped CSV so the
     // programmatically-filled #timestamps (which doesn't fire `input`) wins on upload.
     state.timestampsFile = null;
-    $("fileName").textContent = "video: " + f.name;
+    $("fileName").textContent = videos.length === 1
+      ? "video: " + videos[0].name
+      : `${videos.length} videos: ${videos.map(f => f.name).join(" → ")}`;
     refreshProcessBtn();
-    // reveal the labeler panel and assign object URL
+    // Preview the first part. The server combines every selected part before detection.
     if (labelerObjectURL) {
       URL.revokeObjectURL(labelerObjectURL);
       labelerObjectURL = null;
     }
-    labelerObjectURL = URL.createObjectURL(f);
+    labelerObjectURL = URL.createObjectURL(videos[0]);
     const vid = $("labelVideo");
     vid.src = labelerObjectURL;
     // Auto-detect the hoop box once the video has data, then restore the playhead.
@@ -677,30 +1118,125 @@ function handleDroppedFile(f) {
     vid.addEventListener("loadeddata", async () => {
       const token = labelerObjectURL;
       setStatus("status", "finding the hoop…", "busy");
-      const box = await autoDetectRimBox(vid).catch(() => null);
+      const boxes = await autoDetectRimBoxes(vid).catch(() => []);
       if (labelerObjectURL !== token) return;  // a newer drop owns the box now
-      setRimBox(box || defaultRimBox(vid.videoWidth, vid.videoHeight));
+      const box = boxes[0] || null;
+      setRimBox(box || defaultRimBox(vid.videoWidth, vid.videoHeight), Boolean(box));
+      const second = boxes[1] || (box
+        ? defaultSecondRimBox(vid.videoWidth, vid.videoHeight, box)
+        : null);
+      setRimBoxAlt(second, Boolean(boxes[1]));
+      refreshSecondHoopBtn();
       await seekTo(vid, 0);  // restore the playhead for labeling
-      setStatus("status", box
-        ? "hoop box auto-detected — drag to adjust, then Auto-label"
-        : "couldn't find the hoop — drag the box over it, then Auto-label");
+      const prefix = videos.length > 1 ? `previewing part 1 of ${videos.length} · ` : "";
+      setStatus("status", prefix + (box
+        ? (boxes.length > 1
+          ? "2 hoop boxes auto-detected — drag to adjust, then Auto-label"
+          : "orange hoop found + blue hoop 2 suggested — adjust blue if needed, then Auto-label")
+        : "couldn't find the hoop — drag the box over it, then Auto-label"));
     }, { once: true });
     $("labelerError").classList.add("hidden");
     $("labelerPanel").classList.remove("hidden");
     $("labelerToggle").classList.remove("hidden");
-    // Reset marks for fresh game
+    // Reset marks for fresh game.
     marks = [];
     renderMarks();
     // Reset speed button to 1×
     vid.playbackRate = 1;
     speedBtns.forEach(b => b.classList.toggle("active", b.dataset.rate === "1"));
-  } else if (TS_RE.test(f.name)) {
+}
+
+function selectTimestampsFile(f) {
     state.timestampsFile = f;
     const reader = new FileReader();
     reader.onload = () => { $("timestamps").value = reader.result; };
     reader.readAsText(f);
     $("fileName").textContent += "  ·  timestamps: " + f.name;
+}
+
+function appendSelectedVideos(fd) {
+  const videos = state.files.length ? state.files : (state.file ? [state.file] : []);
+  videos.forEach((video, index) => {
+    fd.append(videos.length === 1 ? "video" : `video_${index}`, video);
+  });
+}
+
+async function rimBoxForFile(file) {
+  const objectURL = URL.createObjectURL(file);
+  const video = document.createElement("video");
+  video.preload = "auto";
+  video.muted = true;
+  video.playsInline = true;
+  try {
+    await new Promise((resolve, reject) => {
+      video.addEventListener("loadeddata", resolve, { once: true });
+      video.addEventListener("error", () => reject(
+        new Error(`couldn't read ${file.name} in the browser`)
+      ), { once: true });
+      video.src = objectURL;
+      video.load();
+    });
+    // Equal resolution says nothing about camera framing. Calibrate every part.
+    const boxes = await autoDetectRimBoxes(video);
+    return { box: boxes[0] || null, altBox: boxes[1] || null, reused: false };
+  } finally {
+    video.removeAttribute("src");
+    video.load();
+    URL.revokeObjectURL(objectURL);
   }
+}
+
+async function ensureRimBoxes() {
+  const videos = state.files.length ? state.files : [state.file];
+  state.rimBoxes[labelerPartIndex] = { ...rimBoxVid };
+  state.rimBoxesAutoDetected[labelerPartIndex] = rimBoxAutoDetected;
+  state.rimAltBoxes[labelerPartIndex] = rimBoxAltVid ? { ...rimBoxAltVid } : null;
+  state.rimAltBoxesAutoDetected[labelerPartIndex] = rimBoxAltAutoDetected;
+  for (let index = 0; index < videos.length; index++) {
+    if (state.rimBoxes[index]) continue;
+    setStatus(
+      "status",
+      `checking the camera view in video ${index + 1} of ${videos.length}: ${videos[index].name}…`,
+      "busy",
+    );
+    const result = await rimBoxForFile(videos[index]);
+    if (!result.box) {
+      throw new Error(
+        `couldn't auto-detect the hoop in ${videos[index].name}; ` +
+        "process that camera view separately or use a clearer frame",
+      );
+    }
+    state.rimBoxes[index] = result.box;
+    // A reused box is already the full, user-visible geometry and must not be
+    // re-expanded by the server's thin-component normalization.
+    state.rimBoxesAutoDetected[index] = !result.reused;
+    state.rimAltBoxes[index] = result.altBox;
+    state.rimAltBoxesAutoDetected[index] = Boolean(result.altBox) && !result.reused;
+  }
+  return videos;
+}
+
+function appendRimBoxes(fd, videos) {
+  state.rimBoxes.forEach((box, index) => {
+    const field = videos.length === 1 ? "rim" : `rim_${index}`;
+    const autoField = videos.length === 1 ? "auto_rim" : `auto_rim_${index}`;
+    fd.append(field, `${box.x},${box.y},${box.w},${box.h}`);
+    fd.append(autoField, state.rimBoxesAutoDetected[index] ? "1" : "0");
+    if (box.opening && state.rimBoxesAutoDetected[index]) {
+      fd.append(videos.length === 1 ? "opening" : `opening_${index}`, box.opening.join(","));
+    }
+    const alt = state.rimAltBoxes[index];
+    if (alt) {
+      const altField = videos.length === 1 ? "rim_alt" : `rim_alt_${index}`;
+      const autoAltField = videos.length === 1
+        ? "auto_rim_alt" : `auto_rim_alt_${index}`;
+      fd.append(altField, `${alt.x},${alt.y},${alt.w},${alt.h}`);
+      fd.append(autoAltField, state.rimAltBoxesAutoDetected[index] ? "1" : "0");
+      if (alt.opening && state.rimAltBoxesAutoDetected[index]) {
+        fd.append(videos.length === 1 ? "opening_alt" : `opening_alt_${index}`, alt.opening.join(","));
+      }
+    }
+  });
 }
 
 $("timestamps").addEventListener("input", () => { state.timestampsFile = null; refreshProcessBtn(); });
@@ -713,6 +1249,12 @@ $("labelerToggle").addEventListener("click", () => {
     ? "or label it in the browser ▾"
     : "or label it in the browser ▴";
 });
+
+$("labelerPrevPart").addEventListener("click", () => showLabelerPart(labelerPartIndex - 1));
+$("labelerNextPart").addEventListener("click", () => showLabelerPart(labelerPartIndex + 1));
+$("labelerPartSelect").addEventListener("change", e => showLabelerPart(Number(e.target.value)));
+$("markMakeBtn").addEventListener("click", () => addManualMark("make"));
+$("markOpponentBtn").addEventListener("click", () => addManualMark("opponent"));
 
 // ---- speed control -----------------------------------------------------------
 const speedBtns = document.querySelectorAll(".speed-control button[data-rate]");
@@ -740,11 +1282,12 @@ function refreshProcessBtn() {
 
 // ---- async job progress (poll /api/progress) -----------------------------
 const PHASE_LABELS = {
-  scan: "Scanning rim…", detect: "Detecting…", cut: "Cutting clips…",
-  players: "Finding players…", assemble: "Assembling reel…",
+  merge: "Combining videos…", scan: "Scanning rim…", detect: "Detecting…", cut: "Cutting clips…",
+  verify: "Checking ball trajectories…",
+  assemble: "Assembling reel…",
 };
 // buttons disabled for the duration of a polled job
-const JOB_BTNS = ["processBtn", "autoLabelBtn", "assembleBtn"];
+const JOB_BTNS = ["processBtn", "autoLabelBtn", "markShortBtn", "assembleBtn"];
 let jobPolling = false;
 
 function setJobButtonsDisabled(disabled) {
@@ -767,6 +1310,7 @@ async function runJob(startPromise) {
     setJobButtonsDisabled(false);
     refreshProcessBtn();
     refreshAutoLabelBtn();
+    refreshManualMarkBtn();
     return;
   }
   jobPolling = true;
@@ -778,9 +1322,10 @@ async function runJob(startPromise) {
   const finish = () => {
     jobPolling = false;
     bar.classList.add("hidden");
-    setJobButtonsDisabled(false);
-    refreshProcessBtn();
-    refreshAutoLabelBtn();
+  setJobButtonsDisabled(false);
+  refreshProcessBtn();
+  refreshAutoLabelBtn();
+  refreshManualMarkBtn();
   };
 
   const poll = async () => {
@@ -810,15 +1355,16 @@ async function runJob(startPromise) {
   setTimeout(poll, 400);
 }
 
-// ---- process (upload → detect + cut + players) ---------------------------
+// ---- process (upload → detect + cut) -------------------------------------
 $("processBtn").addEventListener("click", () => {
   if (!state.file) return;
-  setStatus("status", "uploading + running detect / cut / players…", "busy");
+  setStatus("status", "uploading + running detect / cut…", "busy");
   const fd = new FormData();
-  fd.append("video", state.file);
+  appendSelectedVideos(fd);
   if (state.timestampsFile) fd.append("timestamps_file", state.timestampsFile);
   else fd.append("timestamps", $("timestamps").value);
-  state.kept.clear(); state.confirmedIndices.clear();
+  if (marks.length) fd.append("manual_tags", "1");
+  state.kept.clear(); state.denied.clear(); state.unavailable.clear(); state.confirmedIndices.clear(); state.scorerOverride.clear();
   runJob(postForm("/api/upload", fd));
 });
 
@@ -828,26 +1374,78 @@ function refreshAutoLabelBtn() {
   $("autoLabelBtn").disabled = !(state.file && rimBoxVid);
 }
 refreshAutoLabelBtn();
+refreshManualMarkBtn();
 
-$("autoLabelBtn").addEventListener("click", () => {
+$("markShortBtn").addEventListener("click", startManualMarking);
+
+$("autoLabelBtn").addEventListener("click", async () => {
   if (!(state.file && rimBoxVid)) return;
-  setStatus("status", "auto-labeling: uploading + running the rim detector…", "busy");
+  $("autoLabelBtn").disabled = true;
+  let videos;
+  try {
+    // The auto-label geometry belongs to the first preview. Return there if the
+    // reviewer had been manually marking a later part.
+    if (labelerPartIndex !== 0) await showLabelerPart(0);
+    manualMarking = false;
+    renderManualPartControls();
+    setManualMarkActionState(true);
+    renderRimBox();
+    videos = await ensureRimBoxes();
+  } catch (err) {
+    setStatus("status", "error: " + err.message, "error");
+    refreshAutoLabelBtn();
+    return;
+  }
+  setStatus(
+    "status",
+    `auto-labeling ${videos.length} video${videos.length === 1 ? "" : "s"}: ` +
+    "uploading + running each hoop detector…",
+    "busy",
+  );
   const fd = new FormData();
-  fd.append("video", state.file);
-  fd.append("rim", `${rimBoxVid.x},${rimBoxVid.y},${rimBoxVid.w},${rimBoxVid.h}`);
-  state.kept.clear(); state.confirmedIndices.clear();
+  appendSelectedVideos(fd);
+  appendRimBoxes(fd, videos);
+  fd.append("attempts", $("includeAttempts").checked ? "1" : "0");
+  state.kept.clear(); state.denied.clear(); state.unavailable.clear(); state.confirmedIndices.clear(); state.scorerOverride.clear();
   runJob(postForm("/api/autolabel", fd));
 });
 
 // ---- confirm -------------------------------------------------------------
+$("savePrimaryBtn").addEventListener("click", async () => {
+  setStatus("primaryStatus", "saving…", "busy");
+  try {
+    const data = await postJSON("/api/primary-player", {
+      name: $("primaryPlayerName").value,
+    });
+    render(data);
+    setStatus("primaryStatus", "saved");
+  } catch (err) {
+    setStatus("primaryStatus", "error: " + err.message, "error");
+  }
+});
+
 $("confirmBtn").addEventListener("click", async () => {
   const keep = [...state.kept].sort((a, b) => a - b).join(",");
-  if (!keep) return;
+  const unavailable = [...state.unavailable].sort((a, b) => a - b).join(",");
+  const deny = [...state.denied].sort((a, b) => a - b).join(",");
+  if (!keep && !unavailable && !deny) return;
+  // Persist only deliberate corrections. Missing rows resolve from trusted imported
+  // attribution first, then the project-level p00 Primary player default.
+  const scorerOverrides = Object.fromEntries(
+    [...state.kept]
+      .filter(index => state.scorerOverride.has(index))
+      .map(index => [index, state.scorerOverride.get(index)])
+  );
   setStatus("actionStatus", "confirming…", "busy");
   try {
-    const data = await postJSON("/api/confirm", { keep });
-    keep.split(",").forEach(i => state.confirmedIndices.add(Number(i)));
+    const data = await postJSON("/api/confirm", {
+      keep, unavailable, deny, scorer_overrides: scorerOverrides,
+    });
+    state.kept.forEach(i => state.confirmedIndices.add(i));
     state.kept.clear();
+    state.denied.clear();
+    state.unavailable.clear();
+    state.scorerOverride.clear();
     render(data);
     setStatus("actionStatus", (data.log || []).join("\n"));
   } catch (err) {
@@ -857,8 +1455,9 @@ $("confirmBtn").addEventListener("click", async () => {
 
 // ---- assemble ------------------------------------------------------------
 $("assembleBtn").addEventListener("click", () => {
-  setStatus("status", "assembling reel…", "busy");
-  runJob(postJSON("/api/assemble", {}));
+  const player = $("assemblePlayer").value || "all";
+  setStatus("status", player === "all" ? "assembling all confirmed clips…" : `assembling reel for ${player}…`, "busy");
+  runJob(postJSON("/api/assemble", { player }));
 });
 
 // ---- reset (Clear & re-label / Start over) -------------------------------
@@ -868,15 +1467,24 @@ async function doReset(scope) {
     const data = await postJSON("/api/reset", { scope });
     // both scopes wipe everything downstream of the video
     state.kept.clear();
+    state.denied.clear();
+    state.unavailable.clear();
     state.confirmedIndices.clear();
+    state.scorerOverride.clear();
     marks = [];
     renderMarks();
     $("timestamps").value = "";
     state.timestampsFile = null;
-    render(data);  // empty clips/roster/reel → those sections hide themselves
+  render(data);  // empty clips/reel → those sections hide themselves
     if (scope === "full") {
       // full reset returns the page to its initial drop-zone state
       state.file = null;
+      state.files = [];
+      state.rimBoxes = [];
+      state.rimBoxesAutoDetected = [];
+      state.rimAltBoxes = [];
+      state.rimAltBoxesAutoDetected = [];
+      resetManualMarker();
       $("fileName").textContent = "";
       $("fileInput").value = "";
       const vid = $("labelVideo");
@@ -888,7 +1496,11 @@ async function doReset(scope) {
       $("copyClipboardBtn").disabled = true;
       // the video is gone, so the rim box no longer applies
       rimBoxVid = null;
+      rimBoxAutoDetected = false;
+      rimBoxAltVid = null;
+      rimBoxAltAutoDetected = false;
       renderRimBox();
+      refreshSecondHoopBtn();
       refreshAutoLabelBtn();
     }
     refreshProcessBtn();
@@ -910,86 +1522,199 @@ $("startOverBtn").addEventListener("click", () => {
 let lastSnapshot = null;
 let lastClips = [];
 let lastConfirmed = [];
+let lastUnavailable = [];
 
 function render(data) {
   lastSnapshot = data || {};
-  renderRoster(data.roster);
-  renderClips(data.clips || [], data.confirmed || []);
+  const version = data.version || "unknown";
+  $("appVersion").textContent = `v${version}`;
+  document.title = `hoopclips v${version}`;
+  const primary = data.primary_player || { id: DEFAULT_PLAYER, name: "Primary player" };
+  $("primaryPlayerName").value = primary.name === "Primary player" ? "" : primary.name;
+  updatePlayerLabels(primary);
+  state.targetHighlight.clear();
+  for (const clip of [...(data.clips || []), ...(data.confirmed || []), ...(data.unavailable || [])]) {
+    if (clip.target_highlight && clip.target_highlight.player === "p01") {
+      state.targetHighlight.set(clip.index, clip.target_highlight.role);
+    }
+  }
+  renderClips(data.clips || [], data.confirmed || [], data.unavailable || []);
   renderReel(data.reel);
 }
 
-function renderRoster(roster) {
-  const sec = $("rosterSection"), gallery = $("gallery");
-  if (!roster || !roster.players || !roster.players.length) { sec.classList.add("hidden"); return; }
-  sec.classList.remove("hidden");
-  gallery.innerHTML = "";
-  for (const p of roster.players) {
-    const el = document.createElement("div");
-    el.className = "player";
-    const thumb = (p.thumbnails && p.thumbnails[0]) ? "/media/" + p.thumbnails[0] : "";
-    el.innerHTML =
-      (thumb ? `<img src="${thumb}" alt="${p.id}">` : `<img alt="no thumbnail">`) +
-      `<div class="name">${p.id} · ${p.color}</div>` +
-      `<div class="meta">${Math.round((p.share || 0) * 100)}% of motion</div>` +
-      (p.hint ? `<div class="hint">${p.hint}</div>` : "");
-    gallery.appendChild(el);
-  }
+/** Stable player aliases used for explicit review labels. */
+function updatePlayerLabels(primary) {
+  const primaryOption = $("assemblePlayer").querySelector('option[value="p00"]');
+  primaryOption.textContent = primary.name || "Primary player";
+  [1, 2, 3, 4, 5].forEach(number => {
+    const option = $("assemblePlayer").querySelector(`option[value="p0${number}"]`);
+    option.textContent = `Player ${number}`;
+  });
 }
 
-function renderClips(clips, confirmed) {
-  lastClips = clips;
+function refreshConfirmBtn() {
+  $("confirmBtn").disabled = state.kept.size === 0 && state.unavailable.size === 0 && state.denied.size === 0;
+}
+
+function renderClips(clips, confirmed, unavailable) {
+  unavailable = unavailable || [];
+  const visibleClips = filterShotReview(clips, $("shotReviewFilter").value);
+  lastClips = visibleClips;
+  const tracked = clips.filter(c => c.verification_status === "verified_make").length;
+  const uncertain = clips.filter(c => c.verification_status === "uncertain").length;
+  $("shotReviewCounts").textContent = `${clips.length} candidates · ${tracked} tracked · ${uncertain} uncertain`;
   lastConfirmed = confirmed;
+  lastUnavailable = unavailable;
   const sec = $("clipsSection"), container = $("clips");
-  if (!clips.length && !confirmed.length) {
+  if (!clips.length && !confirmed.length && !unavailable.length) {
     sec.classList.add("hidden");
+    $("reelOrderPanel").classList.add("hidden");
     $("playAllBtn").disabled = true;
     return;
   }
   sec.classList.remove("hidden");
   container.innerHTML = "";
 
-  for (const clip of clips) container.appendChild(clipCard(clip, false));
-  for (const clip of confirmed) container.appendChild(clipCard(clip, true));
+  for (const clip of visibleClips) container.appendChild(clipCard(clip, "review"));
+  for (const clip of unavailable) container.appendChild(clipCard(clip, "unavailable"));
+  renderReelOrder(confirmed);
 
-  $("confirmBtn").disabled = state.kept.size === 0;
+  refreshConfirmBtn();
   $("assembleBtn").disabled = confirmed.length === 0;
   // Play-all reviews the non-confirmed (review) clips only.
-  $("playAllBtn").disabled = clips.length === 0;
+  $("playAllBtn").disabled = visibleClips.length === 0;
 }
 
-function clipCard(clip, isConfirmed) {
+function filterShotReview(clips, status) {
+  return status === "all" ? clips : clips.filter(c => c.verification_status === status);
+}
+
+$("shotReviewFilter").addEventListener("change", () => {
+  if (lastSnapshot) render(lastSnapshot);
+});
+
+let draggedReelCard = null;
+
+function renderReelOrder(confirmed) {
+  const panel = $("reelOrderPanel"), queue = $("reelOrder");
+  panel.classList.toggle("hidden", confirmed.length === 0);
+  queue.replaceChildren();
+  for (const clip of confirmed) {
+    const card = clipCard(clip, "confirmed");
+    card.draggable = true;
+    card.dataset.clipIndex = String(clip.index);
+    card.title = "Drag to set reel order";
+    card.addEventListener("dragstart", e => {
+      draggedReelCard = card;
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", card.dataset.clipIndex);
+      card.classList.add("dragging");
+    });
+    card.addEventListener("dragend", () => {
+      draggedReelCard = null;
+      queue.querySelectorAll(".drop-target").forEach(el => el.classList.remove("drop-target"));
+      card.classList.remove("dragging");
+    });
+    card.addEventListener("dragover", e => {
+      if (!draggedReelCard || draggedReelCard === card) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "move";
+      card.classList.add("drop-target");
+    });
+    card.addEventListener("dragleave", () => card.classList.remove("drop-target"));
+    card.addEventListener("drop", e => {
+      e.preventDefault();
+      if (!draggedReelCard || draggedReelCard === card) return;
+      const before = e.clientY < card.getBoundingClientRect().top + card.offsetHeight / 2;
+      queue.insertBefore(draggedReelCard, before ? card : card.nextSibling);
+      card.classList.remove("drop-target");
+      saveReelOrder();
+    });
+    queue.appendChild(card);
+  }
+}
+
+async function saveReelOrder() {
+  if (jobPolling) return;
+  const indices = [...$("reelOrder").children].map(card => Number(card.dataset.clipIndex));
+  setStatus("actionStatus", "saving reel order…", "busy");
+  try {
+    const data = await postJSON("/api/reel-order", { indices });
+    render(data);
+    setStatus("actionStatus", "reel order saved");
+  } catch (err) {
+    setStatus("actionStatus", "error: " + err.message, "error");
+    if (lastSnapshot) render(lastSnapshot);
+  }
+}
+
+function clipCard(clip, kind) {
   const el = document.createElement("div");
   el.className = "clip";
-  if (isConfirmed) el.classList.add("kept");
+  if (kind === "confirmed") el.classList.add("kept");
+  else if (kind === "unavailable") el.classList.add("unavailable");
   else if (state.kept.has(clip.index)) el.classList.add("kept");
+  else if (state.unavailable.has(clip.index)) el.classList.add("unavailable");
+  else if (state.denied.has(clip.index) || clip.review_decision === "deny") el.classList.add("denied");
 
   const badge = clip.verdict
     ? `<span class="badge ${clip.verdict}">${clip.verdict}${clip.score != null ? " " + clip.score.toFixed(2) : ""}</span>`
     : `<span class="badge idx">#${clip.index}</span>`;
+  const shotBadge = clip.verification_status === "verified_make"
+    ? `<span class="badge likely">Tracked basket · check result</span>`
+    : clip.verification_status === "uncertain"
+      ? `<span class="badge unsure">Uncertain · review shot</span>` : "";
+  const boundaryBadge = clip.boundary_truncated
+    ? `<span class="badge unsure">Source boundary · shortened clip</span>` : "";
+  const highlight = clip.target_highlight;
+  const highlightBadge = highlight && highlight.role !== "none"
+    ? `<span class="badge highlight">${escapeHTML(highlight.label)} ${highlight.role}</span>`
+    : "";
 
-  const actions = isConfirmed
-    ? `<div class="actions"><span class="badge" style="background:var(--accent)">confirmed</span></div>`
-    : `<div class="actions">
+  let actions;
+  if (kind === "confirmed") {
+    const scorer = clip.scorer || { label: "Primary player", source: "default" };
+    actions = `<div class="actions"><span class="badge" style="background:var(--accent)">↕ drag · confirmed · ${escapeHTML(scorer.label)} · ${escapeHTML(scorer.source)}</span></div>`;
+  } else if (kind === "unavailable") {
+    actions = `<div class="actions"><span class="badge" style="background:var(--unavailable)">not available</span></div>`;
+  } else {
+    actions = `<div class="actions">
          <button class="keepBtn" data-keep="${clip.index}">Keep</button>
-         <button class="denyBtn" data-deny="${clip.index}">Deny</button>
+         <button class="denyBtn" data-deny="${clip.index}" title="Mark as a non-make for training; use Not available for unknown footage">Deny</button>
+         <button class="unavailableBtn" data-unavailable="${clip.index}">Not available</button>
        </div>`;
+  }
 
   el.innerHTML =
     `<video src="${clip.src}" controls preload="metadata"></video>` +
-    `<div class="body"><div class="title">${badge}${clip.name}</div>${actions}</div>`;
+    `<div class="body"><div class="title">${badge}${shotBadge}${boundaryBadge}${highlightBadge}${clip.name}</div>${actions}</div>`;
 
-  if (!isConfirmed) {
-    el.querySelector(".keepBtn").addEventListener("click", () => toggleKeep(clip.index, el, true));
-    el.querySelector(".denyBtn").addEventListener("click", () => toggleKeep(clip.index, el, false));
+  if (kind === "review") {
+    el.querySelector(".keepBtn").addEventListener("click", () => markClip(clip.index, el, "keep"));
+    el.querySelector(".denyBtn").addEventListener("click", () => markClip(clip.index, el, "deny"));
+    el.querySelector(".unavailableBtn").addEventListener("click", () => markClip(clip.index, el, "unavailable"));
   }
   return el;
 }
 
-function toggleKeep(index, el, keep) {
-  el.classList.remove("kept", "denied");
-  if (keep) { state.kept.add(index); el.classList.add("kept"); }
-  else { state.kept.delete(index); el.classList.add("denied"); }
-  $("confirmBtn").disabled = state.kept.size === 0;
+function markClip(index, el, choice) {
+  el.classList.remove("kept", "denied", "unavailable");
+  state.kept.delete(index);
+  state.unavailable.delete(index);
+  state.denied.delete(index);
+  if (choice === "keep") {
+    state.kept.add(index);
+    el.classList.add("kept");
+  } else if (choice === "unavailable") {
+    state.unavailable.add(index);
+    state.scorerOverride.delete(index);
+    el.classList.add("unavailable");
+  } else {
+    state.denied.add(index);
+    state.scorerOverride.delete(index);
+    el.classList.add("denied");
+  }
+  refreshConfirmBtn();
 }
 
 function renderReel(reel) {
@@ -1000,13 +1725,112 @@ function renderReel(reel) {
   wrap.innerHTML = `<video src="${reel}?t=${Date.now()}" controls preload="metadata"></video>`;
 }
 
-// ---- Play-all review mode (K/D keep-deny) --------------------------------
+// ---- Play-all review mode (K/D/N + explicit scorer correction) -----------
 let reviewClips = [];
 let reviewIdx = 0;
 
 function reviewOpen() { return !$("reviewMode").classList.contains("hidden"); }
 
-/** Update the header, keep/deny state line, and load the current clip's video. */
+function playerDisplay(playerId) {
+  if (playerId === DEFAULT_PLAYER) {
+    const primary = lastSnapshot && lastSnapshot.primary_player;
+    return (primary && primary.name) || "Primary player";
+  }
+  if (/^p0[1-5]$/.test(playerId)) return `Player ${Number(playerId.slice(1))}`;
+  return playerId;
+}
+
+function scorerFor(clip) {
+  const override = state.scorerOverride.get(clip.index);
+  if (override) return { player: override, label: playerDisplay(override), source: "human" };
+  return clip.scorer || { player: DEFAULT_PLAYER, label: playerDisplay(DEFAULT_PLAYER), source: "default" };
+}
+
+function updateReviewState(clip) {
+  const stateEl = $("reviewState");
+  const scorer = scorerFor(clip);
+  const who = ` · scorer ${scorer.label} · ${scorer.source}`;
+  if (state.kept.has(clip.index)) {
+    stateEl.textContent = "✓ kept" + who; stateEl.className = "keep";
+  } else if (state.unavailable.has(clip.index)) {
+    stateEl.textContent = "⊘ not available"; stateEl.className = "unavailable";
+  } else if (state.denied.has(clip.index) || clip.review_decision === "deny") {
+    stateEl.textContent = "✕ denied"; stateEl.className = "deny";
+  } else {
+    stateEl.textContent = "· unmarked" + who; stateEl.className = "unmarked";
+  }
+}
+
+function renderTargetSelector(clip) {
+  const role = state.targetHighlight.get(clip.index);
+  $("targetSelector").innerHTML =
+    `<button class="playerChip${role === "shot" ? " active" : ""}" data-target-role="shot">S · Player 1 (#15) made shot</button>` +
+    `<button class="playerChip${role === "assist" ? " active" : ""}" data-target-role="assist">A · Player 1 (#15) assist</button>` +
+    `<button class="playerChip${role === "none" ? " active" : ""}" data-target-role="none">X · not a #15 highlight</button>`;
+  $("targetSelector").querySelectorAll("[data-target-role]").forEach(button => {
+    button.addEventListener("click", () => setTargetHighlight(
+      clip, button.dataset.targetRole
+    ));
+  });
+}
+
+async function setTargetHighlight(clip, role) {
+  state.targetHighlight.set(clip.index, role);
+  renderTargetSelector(clip);
+  try {
+    const payload = { player: "p01", shots: [], assists: [], none: [] };
+    payload[role === "shot" ? "shots" : role === "assist" ? "assists" : "none"] = [clip.index];
+    const data = await postJSON("/api/target-highlight", payload);
+    lastSnapshot = data;
+    clip.target_highlight = {
+      player: "p01", label: "Player 1", role, source: "human",
+    };
+  } catch (err) {
+    state.targetHighlight.delete(clip.index);
+    renderTargetSelector(clip);
+    setStatus("actionStatus", "error: " + err.message, "error");
+  }
+}
+
+function renderPlayerSelector(clip) {
+  const selected = scorerFor(clip);
+  const aliases = [0, 1, 2, 3, 4, 5];
+  let html = aliases.map(number => {
+    const id = `p0${number}`;
+    const active = !state.unavailable.has(clip.index) && selected.player === id ? " active" : "";
+    const shortcut = number === 0 ? "0" : String(number);
+    return `<button class="playerChip${active}" data-player="${id}">${shortcut} · ${playerDisplay(id)}</button>`;
+  }).join("");
+  if (clip.scorer && clip.scorer.source === "imported") {
+    const active = !state.scorerOverride.has(clip.index) ? " active" : "";
+    html += `<button class="playerChip${active}" data-use-imported="1">Imported · ${escapeHTML(clip.scorer.label)}</button>`;
+  }
+  $("playerSelector").innerHTML = html;
+  $("playerSelector").querySelectorAll(".playerChip").forEach(button => {
+    button.addEventListener("click", () => {
+      if (button.dataset.useImported) useResolvedScorer(clip);
+      else setScorerOverride(clip, button.dataset.player);
+    });
+  });
+}
+
+function setScorerOverride(clip, playerId) {
+  // Clicking p00 is meaningful when correcting an imported scorer, so it is persisted.
+  state.scorerOverride.set(clip.index, playerId);
+  state.unavailable.delete(clip.index);
+  renderPlayerSelector(clip);
+  renderTargetSelector(clip);
+  updateReviewState(clip);
+}
+
+function useResolvedScorer(clip) {
+  state.scorerOverride.delete(clip.index);
+  renderPlayerSelector(clip);
+  renderTargetSelector(clip);
+  updateReviewState(clip);
+}
+
+/** Update the header, review state, player chips, and load the current clip's video. */
 function renderReviewClip() {
   const clip = reviewClips[reviewIdx];
   if (!clip) return;
@@ -1015,13 +1839,9 @@ function renderReviewClip() {
   vid.currentTime = 0;
   vid.play().catch(() => {});  // autoplay may be blocked; ignore
   $("reviewHeader").textContent =
-    `Clip ${reviewIdx + 1} / ${reviewClips.length} — kept: ${state.kept.size}`;
-  const stateEl = $("reviewState");
-  if (state.kept.has(clip.index)) {
-    stateEl.textContent = "✓ kept"; stateEl.className = "keep";
-  } else {
-    stateEl.textContent = "· not kept"; stateEl.className = "unmarked";
-  }
+    `Clip ${reviewIdx + 1} / ${reviewClips.length} — kept: ${state.kept.size} · unavailable: ${state.unavailable.size}`;
+  renderPlayerSelector(clip);
+  updateReviewState(clip);
 }
 
 function openReview() {
@@ -1047,10 +1867,10 @@ function exitReview() {
   vid.removeAttribute("src");
   vid.load();
   $("reviewMode").classList.add("hidden");
-  // Re-render the grid so kept/denied marks show, and refresh Confirm state.
+  // Re-render the grid so kept/denied/unavailable marks show.
   if (lastSnapshot) render(lastSnapshot);
-  else renderClips(lastClips, lastConfirmed);
-  $("confirmBtn").disabled = state.kept.size === 0;
+  else renderClips(lastClips, lastConfirmed, lastUnavailable);
+  refreshConfirmBtn();
 }
 
 $("playAllBtn").addEventListener("click", openReview);
@@ -1065,12 +1885,39 @@ document.addEventListener("keydown", (e) => {
   const key = e.key.toLowerCase();
   if (key === "k") {
     e.preventDefault();
-    if (clip) state.kept.add(clip.index);
+    if (clip) {
+      state.kept.add(clip.index);
+      state.unavailable.delete(clip.index);
+      state.denied.delete(clip.index);
+    }
+    reviewGo(reviewIdx + 1);
+  } else if (key === "n") {
+    e.preventDefault();
+    if (clip) {
+      state.kept.delete(clip.index);
+      state.unavailable.add(clip.index);
+      state.denied.delete(clip.index);
+      state.scorerOverride.delete(clip.index);
+    }
     reviewGo(reviewIdx + 1);
   } else if (key === "d") {
     e.preventDefault();
-    if (clip) state.kept.delete(clip.index);
+    if (clip) {
+      state.kept.delete(clip.index);
+      state.unavailable.delete(clip.index);
+      state.denied.add(clip.index);
+      state.scorerOverride.delete(clip.index);
+    }
     reviewGo(reviewIdx + 1);
+  } else if (key === "s") {
+    e.preventDefault();
+    if (clip) setTargetHighlight(clip, "shot");
+  } else if (key === "a") {
+    e.preventDefault();
+    if (clip) setTargetHighlight(clip, "assist");
+  } else if (key === "x") {
+    e.preventDefault();
+    if (clip) setTargetHighlight(clip, "none");
   } else if (e.key === " " || e.key === "Spacebar") {
     e.preventDefault();  // don't scroll the page
     const vid = $("reviewVideo");
@@ -1085,6 +1932,10 @@ document.addEventListener("keydown", (e) => {
   } else if (e.key === "Escape") {
     e.preventDefault();
     exitReview();
+  } else if (/^[0-5]$/.test(e.key)) {
+    // Correct only; do not advance, so the natural sequence is "2" then "K".
+    e.preventDefault();
+    if (clip) setScorerOverride(clip, `p0${e.key}`);
   }
 });
 

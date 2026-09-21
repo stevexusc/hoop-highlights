@@ -77,7 +77,6 @@ def test_suggest_for_clips_writes_reviewable_red_box_manifest(
         "match_image",
         lambda *_: [_match(0.1), _match(0.2, x=100)],
     )
-
     def draw(_image, _box, out):
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_bytes(b"tagged")

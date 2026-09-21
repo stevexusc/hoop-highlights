@@ -4,11 +4,11 @@
 
 ## Design center
 
-The research's core finding: detection of made baskets is cheap and automatable; **attribution
-to a named player is not** (no working OSS, vendors all use humans/stat feeds). So the
-architecture optimizes the human-confirm loop instead of pretending to solve attribution:
-the machine over-generates candidates (high recall), the human filters (perfect precision,
-minutes of effort).
+Detection of made baskets is cheap and automatable. Anonymous tracking and human-seeded,
+clip-local spotlighting are also practical, but reliable named-scorer attribution from one
+uninstrumented amateur-game camera is a separate, unimplemented problem. The architecture
+therefore keeps spotlight target, target presence, and scorer attribution independent and
+preserves the provenance of defaults, human corrections, and trusted imports.
 
 ## Module layout
 
@@ -17,9 +17,12 @@ src/hoopclips/
 ├── __init__.py          # version
 ├── cli.py               # argparse CLI: detect | cut | confirm | assemble | status | players | pick | rank | associate | review | run | serve
 ├── events.py            # CandidateEvent dataclass + candidates.json (de)serialization
+├── annotations.py       # p00 Primary alias + independent scorer/presence/spotlight state
+├── selection_evidence.py # append-only local Primary-player learning evidence
+├── spotlight_metrics.py # backend-neutral frozen-fixture scoring
 ├── pipeline.py          # stage orchestration + workdir layout
 ├── ffmpeg.py            # ffmpeg/ffprobe discovery, probe, frame extract/crop, re-encode cut, concat
-├── players.py           # moving-color roster, pick, presence rank (pure stdlib over PPM frames)
+├── players.py           # coarse cXX motion/color hints, pick, presence rank
 ├── source.py            # multi-file (phone-split) --video list → one merged.mp4 (idempotent manifest)
 ├── doctor.py            # `hoopclips doctor` env/disk report + check_free_space() preflight
 ├── webapp/
@@ -30,7 +33,8 @@ src/hoopclips/
     ├── __init__.py      # registry: get_detector(name), DetectorError types
     ├── manual.py        # CSV/JSON timestamp file → events (no ML deps)
     ├── stub.py          # deterministic events for tests
-    ├── rim.py           # SHIPPED visual detector: orange-ball spikes in a fixed --rim region (cached scan)
+    ├── rim.py           # SHIPPED visual detector: cached colour-seeded rim scan
+    ├── passthrough.py   # compact-ball component tracking + centred downward rim crossing
     ├── local_vlm.py     # offline Ollama VLM verify pass for rim candidates (urllib, no deps, never drops events)
     └── gemini.py        # Gemini video-understanding detector, gated on GEMINI_API_KEY
 ```
@@ -40,9 +44,11 @@ src/hoopclips/
 ```
 <workdir>/
 ├── candidates.json      # detect output: list of CandidateEvent
-├── clips.json           # cut output: per-clip {index, t, start, pre, post} — event offset within each clip
-├── players.json         # players output: roster of moving colors + the picked player
-├── players/             # thumbnail evidence: p01_blue_1.png … up to 3 per color
+├── clips.json           # source identity + clip bounds, original t, anchor_t, crossing_t, provenance/status
+├── players.json         # legacy filename: cXX motion/color hints + selected hint
+├── players/             # thumbnail evidence: c01_blue_1.png … up to 3 per color
+├── player_annotations.json # p00 name, human scorer overrides, presence, spotlights
+├── selection_evidence.jsonl # append-only local seeds/proposals/corrections/outcomes
 ├── ranking.json         # rank output: per-event likely/unsure/unlikely + score
 ├── clip_players.json    # associate output: per-clip color→share map + presence players + any exact attributed player
 ├── review.html          # review output: every clip + verdict badge on one local page
@@ -54,8 +60,44 @@ The confirm step is intentionally a **file-move convention**: a human can review
 Finder/QuickLook and drag keepers to `confirmed/`, or use `hoopclips confirm --keep 1,3-5,7`
 (indices, ranges, or `all`). `hoopclips status` reads the same workdir state and reports
 progress plus the suggested next command.
-No UI to build or maintain; the filesystem is the UI. (Research: candidate volume is ~25–70
-clips/game → minutes of review.)
+The local browser UI provides playback, review status filters, and role annotations.
+Candidate volume depends on footage and uncertainty policy; measure it for each run.
+
+## Shot accuracy contracts (v0.8.0)
+
+`CandidateEvent.t` remains the immutable proposal/import time. `crossing_t` is optional;
+`anchor_t` uses it only for a rim event marked `verified_make`. Manual sources always
+anchor on their own timestamps. `offset()` translates all time fields exactly once.
+Part/hoop IDs and source bounds survive detection, merging, serialization, and cutting.
+The confidence value is a tracking heuristic, not a calibrated probability.
+
+The trajectory stage computes masks and tracks once per analysis window/strictness,
+then evaluates alternate crossing planes. Its ordinary window is -0.4/+1.1 seconds at
+15 fps; inconclusive cases expand to -1/+4 and then retry at 30 fps. Multiple tracks or
+missing evidence stay uncertain. Alternate planes on the same track do not count as
+different baskets. A closer independent proposal prevents stealing another event's crossing.
+
+An optional `(left, right, y)` opening in source coordinates separates the physical hoop
+from crop padding. Browser auto-calibration submits this geometry per hoop/part. Manual
+box edits use the legacy geometry fallback; they are never silently moved to another part.
+Equal image dimensions do not imply equal camera framing.
+
+Diagnostics are append-only JSONL under the scan cache. A verification key binds source
+metadata, geometry, the complete proposal context, tracker version, and options. Each
+completed record stores the resulting event and inclusion decision. Extraction failures
+are retried; a truncated final log line is ignored. Raise `VERIFICATION_VERSION` for
+tracking behavior changes and `PIXEL_PREDICATE_VERSION` for segmentation changes.
+
+Cutting stages all new clips before installing them and records exact bounds and source
+truncation. Prior review state is archived. Decisions remap only through unique proposal
+identity, or exact legacy time with a matching recorded source signature. A failed encode
+leaves the current review intact. Unmatched decisions remain recoverable in the archive.
+
+Benchmarks use maximum-cardinality, minimum-error one-to-one timestamp matching.
+They distinguish original-trigger matches, refined matches, tracked matches, uncertain
+counts, and actual clip coverage. Precision requires exhaustive truth scope; unknown or
+selected-player labels cannot measure global false positives. The ten local regression
+windows are development checks, not held-out evidence of generalization.
 
 ## Detector plugin contract
 
@@ -120,39 +162,38 @@ itself — agreement ≠ accuracy).
   requires marking the rim region once per camera setup — accepted, because it is the only
   approach with the signal actually present in quiet-gym footage.
 
-## Player roster → pick → rank (`players.py`, round 3)
+## Motion/color hints → pick → rank (`players.py`, round 3)
 
-Attribution stays unsolved (research SOTA ≈ 4.6 %), so the machine only claims what it can
-deliver on fixed-camera footage and the output is explicitly a *hint*:
+This compatibility workflow is explicitly a *hint*. It does not provide identity:
 
 - **players** samples frame pairs (at candidate event times when `candidates.json` exists,
   else uniformly), finds moving pixels by frame differencing over small ffmpeg-extracted
   PPM frames (160 px wide, pure stdlib parsing — no PIL/numpy), names each moving pixel's
   color by hue bucket, and drops the frame's dominant color (the court — uncovered
-  background registers as motion too). Colors with ≥ 5 % of total motion become roster
-  entries `p01, p02, …` with cropped full-resolution thumbnails from the 3 highest-motion
+  background registers as motion too). Colors with ≥ 5 % of total motion become hint
+  entries `c01, c02, …` with cropped full-resolution thumbnails from the 3 highest-motion
   sample times saved under `<workdir>/players/` — the filesystem is the UI, as with
   `review/`. Both frames of a differencing pair come from ONE ffmpeg invocation
   (`extract_frame_pair`, `fps=1/gap` — round 4; halved rank wall time on the demo file).
   A color whose moving bbox stays small in *every* sample (min dimension < 15 % of frame
   height) gets an honest `"hint": "small object — possibly the ball, not a player"`;
   large unions (several same-colored players) are never hinted.
-- **pick** records the selection (`--player p01` or `--player blue`) in `players.json`;
+- **pick** records the selection (`--player c01` or `--player blue`) in `players.json`;
   unknown keys fail with the available roster listed.
 - **rank** samples pairs at −1/0/+1 s around each candidate event and scores the picked
   color's share of moving pixels → `ranking.json` with `likely` (≥ 0.20), `unsure`,
   `unlikely` (≤ 0.05) verdicts and a suggested `confirm --keep` line. Rank orders the
   review; the human confirm step remains the precision filter.
 
-Honest limits (also in README): a color roster merges same-colored players (a thumbnail's
-bounding box spans *all* movers of that color); rank measures presence, not scoring.
+Honest limits (also in README): a color hint merges same-colored players (a thumbnail's
+bounding box spans *all* movers of that color); rank measures presence, not scoring. The
+`cXX` namespace is never reused for a player identity or spotlight target.
 Gemini-based roster/verify stays an extension point.
 
-### Clip → player(s) association & per-player reels (`associate`, `assemble --player`)
+### Presence hints, scorer resolution, and filtered reels
 
-`rank` answers "is *my picked* player here?" for one color; `associate` answers "*which*
-players is each clip for?" across the whole roster, and persists it so a reel can be built
-per player. `players.associate_events` reuses the same −1/0/+1 s frame-pair sampling as
+`rank` answers "is this picked color here?"; `associate` records which coarse color hints
+cross the presence threshold. `players.associate_events` reuses the same −1/0/+1 s sampling as
 `rank` but scores **every** roster color in one pass (`_event_color_shares`, shared with
 `rank_events`), so multi-color association costs no extra ffmpeg work. Output is
 `clip_players.json`: per clip, the `color_shares` map, the presence-hint `players` (every
@@ -168,14 +209,12 @@ Two association sources, with deliberately different confidence:
   JSON `"player"` field. When present this is reliable per-player data (the research's
   scorekeeper-sync model), not a guess, and is recorded alongside the hint.
 
-`assemble` gained an optional `--player <key>`. `players.resolve_player` maps the key, in
-order, to a roster id (`p01`), a roster color (`red`, may merge same-colored ids), the
-picked display name, or an exact `attributed_player` label, and returns the set of clip
-indices associated with that player from **either** source. `assemble` then filters
-`confirmed/` to those indices before concatenating; with no `--player` the behaviour is
-unchanged (all confirmed). An unknown key fails with exit 2 and lists the available roster
-ids/colors plus any attributed labels. `associate` needs the roster (`players`) and the
-candidates (`detect`) but **not** `pick` — it scores all colors, not just the selected one.
+Scorer resolution is separate: a deliberate human override wins, then a trusted imported
+`CandidateEvent.player`, then project alias `p00` with `source: default`. Only overrides are
+stored per clip; the Primary name is project metadata. `assemble` defaults to all confirmed
+clips and may filter by resolved `p00..p05`, Primary name, or imported label. If no resolved
+scorer matches, legacy `cXX`/color presence filtering remains an explicit compatibility
+fallback—not an identity claim.
 
 ## Review page (`review` stage, round 4)
 
@@ -243,11 +282,17 @@ browser rather than sourcing them from a scorebook app.
 `confirm` also persists the human's keep/reject decisions as training data for the future
 visual classifier (see PLAN.md "Long-term vision"). For each decided clip it appends a row to a
 central `dataset/manifest.jsonl` — one JSON object per labeled event: `game_id`, the
-source-video identity, `event_index`, `t`, `label` (`make` for kept clips, `non_make` for those
-left in `review/`), detector + confidence + note, the crop `frames`, optional `venue`,
+source-video identity, `event_index`, `t`, `label` (`make` for kept clips, `non_make` only
+for explicitly denied clips), detector + confidence + note, the crop `frames`, optional `venue`,
 `captured_at` — and writes a few downscaled crop frames per event under
 `dataset/<game_id>/<clip>/fNN.png`, extracted from the already-cut clip MP4s at the event
 offset read from `clips.json` (Approach A — no need to re-open the original video).
+
+Human denials persist in `player_annotations.json` under `shot_reviews` and remap by
+event identity on recut. Unmarked, filter-hidden, and unavailable clips are excluded.
+Each capture refreshes the current game's labelled snapshot, removing obsolete negative
+rows after a correction while preserving other games. Legacy pending clips are never
+implicitly treated as human denials. CLI users can submit `confirm --deny 2,4`.
 
 - **Automatic but opt-out**: runs at the end of `confirm`; skip with `--no-dataset`. The dir
   resolves to `$HOOPCLIPS_DATASET` else `dataset/` (gitignored), overridable with `--dataset`.
@@ -263,9 +308,9 @@ offset read from `clips.json` (Approach A — no need to re-open the original vi
   — re-encode for frame accuracy (stream copy snaps to keyframes and ruins short clips).
 - **Concat**: concat demuxer with `-c copy` — lossless and safe because all clips were
   re-encoded with identical settings by the cut stage.
-- Padding default: 4 s pre-roll / 1 s post-roll around the event timestamp (the play develops
-  before the make, so we favour the lead-up to the basket over the aftermath; the mark is the
-  made-basket moment). Clamped to [0, duration]; events past the end of the video are skipped
+- Padding default: 4 s pre-roll / 4 s post-roll around the event timestamp. The balanced
+  window keeps both the play's lead-up and a completed basket when an early detector trigger
+  precedes the ball dropping through the net. Clamped to [0, duration]; later events are skipped
   with a warning.
 - Binary discovery: `$HOOPCLIPS_FFMPEG` / `$HOOPCLIPS_FFPROBE` overrides, else `shutil.which`;
   missing binaries produce a clear actionable error (and let tests simulate absence).

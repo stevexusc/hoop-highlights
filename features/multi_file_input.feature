@@ -56,4 +56,4 @@ Feature: Phone-split recordings — several sequential files are one game
     And I run cut on all parts with default padding
     Then the cut command succeeds
     And the review folder contains 2 clips
-    And review clip 2 is about 5 seconds long
+    And review clip 2 is about 8 seconds long

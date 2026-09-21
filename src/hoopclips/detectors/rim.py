@@ -15,34 +15,62 @@ the scan runs in segments cached per video in `<workdir>/cache/rim_scan.json`, s
 interrupted or repeated runs resume instead of rescanning.
 
 Rim events are tightly localized — the event time IS the ball-at-the-rim moment — but
-they LEAD the make: measured against the six IDEA-001 frame-verified makes the spike
-fires as the ball arrives at the rim (event−make offsets −0.9…+0.1 s), so the cut
-stage gives rim events 4 s pre / 1 s post (pipeline.cut defaults).
+they can LEAD the completed make. The cut stage therefore keeps four seconds after the
+trigger as well as four seconds before it, so a slightly early proposal cannot remove
+the ball's passage through the net from the review clip.
 """
 from __future__ import annotations
 
 import json
+import hashlib
 import statistics
 import subprocess
 import tempfile
+from bisect import bisect_left, bisect_right, insort
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
+from uuid import uuid4
 
 from hoopclips import ffmpeg
 from hoopclips.detectors import DetectorError, DetectorUnavailableError
 from hoopclips.events import CandidateEvent
 
 SCAN_FPS = 10.0          # the audit's sampling rate — a ball is at the rim for >= ~0.2 s
+PIXEL_PREDICATE_VERSION = 3  # includes the bright red-panel branch, not just orange constants
+VERIFICATION_VERSION = 1  # bump when tracking/association semantics change
 BALL_R_MIN, BALL_R_MAX = 128, 220  # measured ball histogram (IDEA-001 frame audit)
+BALL_RG_GAP = 30                    # excludes beige walls/wood/skin (red ~= green)
 BALL_RB_GAP = 50                   # r − b separation that excludes court/walls/jerseys
-SPIKE_AREA_RATIO = 0.005  # spike = ratio × box area; reproduces the audit's +80 px
+SPIKE_AREA_RATIO = 0.005  # broader red/orange seed now supplies enough panel pixels
 MIN_SPIKE_PIXELS = 8      # ...with a floor so tiny rim boxes still need a real ball
+NOISE_QUANTILE = 0.98     # trajectory stage safely filters the extra recall candidates
+MIN_ADAPTIVE_SAMPLES = 1000  # quantiles are unstable on short clips/fixtures
+LOCAL_NOISE_WINDOW_SECONDS = 20.0  # adapts to exposure/scene drift over a long game
+TEMPORAL_SHOULDER_SECONDS = 0.5
+TEMPORAL_PROMINENCE_PIXELS = 30
+MIN_TEMPORAL_SHOULDER_SAMPLES = 2
 
 _RIM_SPEC_HELP = (
     "rim region must be x,y,w,h in pixels (e.g. 820,250,140,110) — "
     "x,y is the top-left corner, w,h the box size"
 )
+
+
+def verification_key(signature: dict, box, events: list[CandidateEvent], config: dict) -> str:
+    """Bind resumable decisions to source, geometry, all proposals and tracking options."""
+    return hashlib.sha256(json.dumps({
+        "version": VERIFICATION_VERSION, "source": signature, "box": box,
+        "proposals": [asdict(e) for e in events], "config": config,
+    }, sort_keys=True).encode()).hexdigest()
+
+
+def verification_options(options: dict) -> dict:
+    return {"min_below_frames": int(options.get("min_below_frames", 2)),
+            "expanded_pre": float(options.get("expanded_pre", 1.0)),
+            "expanded_post": float(options.get("expanded_post", 4.0)),
+            "keep_uncertain": options.get("keep_uncertain", True),
+            "opening": options.get("opening")}
 
 
 def parse_rim_spec(spec: str) -> tuple[int, int, int, int]:
@@ -61,18 +89,30 @@ def parse_rim_spec(spec: str) -> tuple[int, int, int, int]:
 
 def is_ball_pixel(r: int, g: int, b: int) -> bool:
     """The IDEA-001 ball predicate: orange in the measured ball range."""
-    return BALL_R_MIN <= r <= BALL_R_MAX and r > g > b and r - b >= BALL_RB_GAP
+    return (BALL_R_MIN <= r <= BALL_R_MAX and r > g > b
+            and r - g >= BALL_RG_GAP and r - b >= BALL_RB_GAP)
+
+
+def is_ball_candidate_pixel(r: int, g: int, b: int) -> bool:
+    """Recall-oriented rim candidate seed for orange and red/white game balls.
+
+    The original audit used an orange ball.  The current footage uses a bright
+    red/white panelled ball, so its useful red pixels can exceed ``BALL_R_MAX`` and
+    need not have ``g > b``.  Static red scoreboards merely raise the local baseline;
+    the downstream compact trajectory/VLM stages still decide whether a ball crossed.
+    """
+    return is_ball_pixel(r, g, b) or (
+        r >= 120 and r - g >= 35 and r - b >= 35
+    )
 
 
 def _count_ball_pixels(raw: bytes) -> int:
     count = 0
     for i in range(0, len(raw), 3):
         r = raw[i]
-        if r < BALL_R_MIN or r > BALL_R_MAX:
-            continue
         g = raw[i + 1]
         b = raw[i + 2]
-        if r > g > b and r - b >= BALL_RB_GAP:
+        if is_ball_candidate_pixel(r, g, b):
             count += 1
     return count
 
@@ -156,16 +196,62 @@ class RimDetector:
         if not samples:
             raise DetectorError(f"could not extract rim frames from {video}")
         events = self.events_from_timeline(samples, w * h)
+        signature = {"name": video.name, "size": video.stat().st_size,
+                     "mtime_ns": video.stat().st_mtime_ns}
+        events = [replace(
+            event,
+            proposal_id=hashlib.sha256(json.dumps(
+                [signature, list(box), event.t], sort_keys=True
+            ).encode()).hexdigest()[:24],
+            source_part=options.get("source_part"), hoop_id=options.get("hoop_id", 0),
+            part_start=0.0, part_end=duration,
+        ) for event in events]
+        run_id = uuid4().hex
+        diagnostics_path = options.get("diagnostics_path")
+        if diagnostics_path is None and options.get("cache_dir"):
+            diagnostics_path = Path(options["cache_dir"]) / "shot_detection_diagnostics.jsonl"
+        config = verification_options(options)
+        cache_key = verification_key(signature, box, events, config)
+        cached = {}
+        if diagnostics_path and options.get("reuse_verification", True):
+            try:
+                with Path(diagnostics_path).open() as stream:
+                    for line in stream:
+                        try:
+                            record = json.loads(line)
+                            if (record.get("verification_key") == cache_key and "event" in record
+                                    and record.get("reason") not in ("extraction_failure", "no_frames")):
+                                CandidateEvent(**record["event"])  # reject invalid stored contracts
+                                cached[record["proposal_id"]] = record
+                        except (ValueError, TypeError, KeyError):
+                            continue  # an interrupted final JSONL row is not a decision
+            except OSError:
+                pass
 
-        # Stage 1.5: a pure-CV pass-through filter drops candidates whose ball never
-        # travels below the rim line (a rim clank, not a make). No ML, no network —
-        # just below-rim ball-pixel counts. Recall-safe: keeps on any extraction error.
+        def record_diagnostic(record):
+            record = {**record, "run_id": run_id, "source_signature": signature,
+                      "pixel_predicate_version": PIXEL_PREDICATE_VERSION,
+                      "verification_key": cache_key, "verification_config": config,
+                      "verification_version": VERIFICATION_VERSION,
+                      "merged_trigger_t": record["trigger_t"] + options.get("timeline_offset", 0.0)}
+            if diagnostics_path:
+                path = Path(diagnostics_path)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with path.open("a") as stream:
+                    stream.write(json.dumps(record) + "\n")
+            if options.get("diagnostics_cb"):
+                options["diagnostics_cb"](record)
+
+        # Stage 1.5: refine observed crossings and retain inconclusive cases for review.
         if events and options.get("passthrough", True):
             from hoopclips.detectors import passthrough
             events = passthrough.filter_candidates(
                 video, events, box, duration, (width, height),
-                min_below_frames=int(options.get("min_below_frames", 2)),
+                **config, diagnostics_cb=record_diagnostic, cached_records=cached,
+                progress_cb=options.get("progress_cb"),
             )
+            if cached:
+                print(f"reused {len(cached)} cached trajectory decision(s)")
 
         # Optional stage two: a LOCAL vision model double-checks each candidate
         # ("is the ball passing through the hoop?"). Footage never leaves the
@@ -266,15 +352,22 @@ class RimDetector:
         """Per-video scan cache keyed by size+mtime AND the rim box — a moved rim
         box invalidates the timeline just like a changed file does."""
         stat = video.stat()
-        signature = {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns,
-                     "box": list(box), "fps": SCAN_FPS}
-        empty = {"version": 1, "video": signature, "segments": {}}
+        signature = {
+            "size": stat.st_size, "mtime_ns": stat.st_mtime_ns,
+            "box": list(box), "fps": SCAN_FPS,
+            # Counts depend on the colour predicate. Include it so tuning cannot
+            # silently reuse an incompatible timeline from an earlier release.
+            "ball_rgb": [BALL_R_MIN, BALL_R_MAX, BALL_RG_GAP, BALL_RB_GAP],
+            "pixel_predicate_version": PIXEL_PREDICATE_VERSION,
+        }
+        empty = {"version": 2, "video": signature, "segments": {}}
         if cache_dir is None:
             return empty, None
         cache_path = cache_dir / "rim_scan.json"
         try:
             cache = json.loads(cache_path.read_text())
-            if cache.get("video") == signature and isinstance(cache.get("segments"), dict):
+            if (cache.get("version") == 2 and cache.get("video") == signature
+                    and isinstance(cache.get("segments"), dict)):
                 return cache, cache_path
         except (OSError, ValueError):
             pass
@@ -337,25 +430,62 @@ class RimDetector:
         can re-score settings over one cached scan, like the audio detector."""
         median = statistics.median(s.count for s in samples)
         spike = max(float(self.min_spike), self.spike_ratio * box_area)
-        threshold = median + spike
+        global_threshold = median + spike
+        # Long recordings drift as exposure, daylight and bodies behind the hoop change.
+        # A single whole-game median/98th percentile missed the verified 01:31 make in the
+        # 2026-08-02 game: its local 260→323 jump was real, but the later bright scene had
+        # raised the global threshold to 419. Use a centred local window on long inputs.
+        # The local 98th percentile still suppresses repetitive compression shimmer; a
+        # ball normally occupies only two or three of the ~200 samples in the window.
+        # Take the lower of local and global thresholds: local adds dark-period recall,
+        # while the global rule preserves every candidate admitted by the validated
+        # earlier detector during bright periods.
+        if len(samples) >= MIN_ADAPTIVE_SAMPLES:
+            ordered = sorted(sample.count for sample in samples)
+            global_noise_floor = ordered[
+                int((len(ordered) - 1) * NOISE_QUANTILE)
+            ]
+            global_threshold = max(
+                global_threshold, float(global_noise_floor + 1)
+            )
+            thresholds = [
+                (local_median, min(local_threshold, global_threshold))
+                for local_median, local_threshold in _local_thresholds(samples, spike)
+            ]
+        else:
+            thresholds = [(median, global_threshold)] * len(samples)
+
+        # The percentile threshold is intentionally conservative against compression
+        # shimmer, but a red/white ball may expose only a small red panel to the colour
+        # mask. The verified 02:38 make rose 291→331 for one frame while the local 98th
+        # percentile sat at 336. Admit a second kind of proposal: a short, isolated
+        # rise above both temporal shoulders. The trajectory stage still decides
+        # whether a compact object actually crossed the hoop, so this route adds recall
+        # without declaring a make from colour alone.
+        pulse_thresholds = _temporal_pulse_thresholds(samples)
 
         # group contiguous above-threshold samples into one peak each
-        peaks: list[Sample] = []
-        group: list[Sample] = []
-        for sample in samples:
+        peaks: list[tuple[int, Sample]] = []
+        group: list[tuple[int, Sample]] = []
+        for index, sample in enumerate(samples):
+            pulse_threshold = pulse_thresholds[index]
+            threshold = min(
+                thresholds[index][1],
+                pulse_threshold if pulse_threshold is not None else float("inf"),
+            )
             if sample.count >= threshold:
-                group.append(sample)
+                group.append((index, sample))
             elif group:
-                peaks.append(max(group, key=lambda s: s.count))
+                peaks.append(max(group, key=lambda item: item[1].count))
                 group = []
         if group:
-            peaks.append(max(group, key=lambda s: s.count))
+            peaks.append(max(group, key=lambda item: item[1].count))
 
         # cooldown: merge peaks closer than min_gap, keeping the stronger one
-        merged: list[Sample] = []
+        merged: list[tuple[int, Sample]] = []
         for peak in peaks:
-            if merged and peak.t - merged[-1].t < self.min_gap:
-                if peak.count > merged[-1].count:
+            if merged and peak[1].t - merged[-1][1].t < self.min_gap:
+                if peak[1].count > merged[-1][1].count:
                     merged[-1] = peak
             else:
                 merged.append(peak)
@@ -363,10 +493,86 @@ class RimDetector:
         return [
             CandidateEvent(
                 t=peak.t,
-                confidence=min(1.0, 0.5 + (peak.count - threshold) / (4.0 * spike)),
+                confidence=min(
+                    1.0,
+                    0.5 + (peak.count - _proposal_threshold(
+                        index, thresholds, pulse_thresholds
+                    )) / (4.0 * spike),
+                ),
                 source=self.name,
                 note=f"ball at rim — {peak.count} orange px "
-                     f"(median {median:g}, threshold {threshold:g})",
+                     f"(median {thresholds[index][0]:g}, "
+                     f"threshold {_proposal_threshold(index, thresholds, pulse_thresholds):g})",
             )
-            for peak in merged
+            for index, peak in merged
         ]
+
+
+def _local_thresholds(
+    samples: list[Sample], spike: float
+) -> list[tuple[float, float]]:
+    """Return ``(median, threshold)`` for a centred rolling time window.
+
+    A sorted multiset keeps this O(n log window) instead of sorting ~200 values for
+    every frame. Samples are already chronological because they come from the scan.
+    """
+    half_window = LOCAL_NOISE_WINDOW_SECONDS / 2.0
+    ordered_counts: list[int] = []
+    left = right = 0
+    thresholds: list[tuple[float, float]] = []
+    for sample in samples:
+        while right < len(samples) and samples[right].t <= sample.t + half_window:
+            insort(ordered_counts, samples[right].count)
+            right += 1
+        while left < len(samples) and samples[left].t < sample.t - half_window:
+            count = samples[left].count
+            ordered_counts.pop(bisect_left(ordered_counts, count))
+            left += 1
+        local_median = statistics.median(ordered_counts)
+        noise_floor = ordered_counts[
+            int((len(ordered_counts) - 1) * NOISE_QUANTILE)
+        ]
+        threshold = max(local_median + spike, float(noise_floor + 1))
+        thresholds.append((local_median, threshold))
+    return thresholds
+
+
+def _temporal_pulse_thresholds(samples: list[Sample]) -> list[float | None]:
+    """Return a weak proposal threshold only at short, prominent local peaks.
+
+    Both half-second shoulders must fall at least ``TEMPORAL_PROMINENCE_PIXELS``
+    below the sample. Sustained exposure changes and sawtooth compression noise do not
+    qualify because at least one shoulder rises with them.
+    """
+    if not samples:
+        return []
+    times = [sample.t for sample in samples]
+    out: list[float | None] = [None] * len(samples)
+    for index, sample in enumerate(samples):
+        left_start = bisect_left(times, sample.t - TEMPORAL_SHOULDER_SECONDS)
+        right_end = bisect_right(times, sample.t + TEMPORAL_SHOULDER_SECONDS)
+        left = [item.count for item in samples[left_start:index]]
+        right = [item.count for item in samples[index + 1:right_end]]
+        if (len(left) < MIN_TEMPORAL_SHOULDER_SAMPLES
+                or len(right) < MIN_TEMPORAL_SHOULDER_SAMPLES):
+            continue
+        window = samples[left_start:right_end]
+        if sample.count < max(item.count for item in window):
+            continue
+        shoulder = max(statistics.median(left), statistics.median(right))
+        threshold = float(shoulder + TEMPORAL_PROMINENCE_PIXELS)
+        if sample.count >= threshold:
+            out[index] = threshold
+    return out
+
+
+def _proposal_threshold(
+    index: int,
+    thresholds: list[tuple[float, float]],
+    pulse_thresholds: list[float | None],
+) -> float:
+    pulse = pulse_thresholds[index]
+    return min(
+        thresholds[index][1],
+        pulse if pulse is not None else float("inf"),
+    )

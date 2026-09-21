@@ -11,7 +11,7 @@ scenarios("dataset_capture.feature")
 # When steps
 # ---------------------------------------------------------------------------
 
-@when("I confirm keeping clip 1 capturing to a dataset dir")
+@when("I confirm keeping clip 1 and denying clip 2 capturing to a dataset dir")
 def when_confirm_with_dataset(ctx, invoke, tmp_path):
     dataset_dir = tmp_path / "dataset_out"
     ctx["dataset_dir"] = dataset_dir
@@ -19,6 +19,7 @@ def when_confirm_with_dataset(ctx, invoke, tmp_path):
         "confirm",
         "--workdir", ctx["workdir"],
         "--keep", "1",
+        "--deny", "2",
         "--dataset", dataset_dir,
     ]
     code, out, err = invoke(argv)

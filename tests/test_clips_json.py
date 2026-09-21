@@ -7,6 +7,16 @@ from hoopclips.events import CandidateEvent, save_events
 from hoopclips.pipeline import cut
 
 
+def test_cut_default_keeps_four_seconds_after_an_early_event(game_video, tmp_path):
+    save_events([CandidateEvent(t=5.0, source="rim")], tmp_path / "candidates.json")
+
+    cut(game_video, tmp_path)
+
+    clip = json.loads((tmp_path / "clips.json").read_text())["clips"][0]
+    assert clip["pre"] == 4.0
+    assert clip["post"] == 4.0
+
+
 def test_cut_writes_clips_json(game_video, tmp_path):
     """cut() must write workdir/clips.json mapping each clip to its source event.
 
@@ -16,6 +26,9 @@ def test_cut_writes_clips_json(game_video, tmp_path):
     # Arrange: two events within the 12s video (pre=8, post=4 → both fit)
     events = [CandidateEvent(t=2.0, source="stub"), CandidateEvent(t=5.0, source="stub")]
     save_events(events, tmp_path / "candidates.json")
+    (tmp_path / "review").mkdir()
+    stale = tmp_path / "review" / "clip_999_t999.0.mp4"
+    stale.write_bytes(b"stale")
 
     pre, post = 8.0, 4.0
 
@@ -36,6 +49,7 @@ def test_cut_writes_clips_json(game_video, tmp_path):
 
     # One entry per clip actually written (both events within range → 2 clips)
     review_clips = sorted((tmp_path / "review").glob("clip_*.mp4"))
+    assert not stale.exists()
     assert len(clips) == len(review_clips), (
         f"clips.json has {len(clips)} entries but {len(review_clips)} .mp4 files in review/"
     )

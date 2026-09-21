@@ -33,7 +33,7 @@ DEFAULT_URL = "http://localhost:11434"  # HOOPCLIPS_OLLAMA_URL overrides
 DEFAULT_MODEL = "gemma4:e2b"            # HOOPCLIPS_OLLAMA_MODEL overrides
 PROBE_TIMEOUT_S = 2.0
 ASK_TIMEOUT_S = 120.0
-FRAME_OFFSETS = (0.0, 0.3, -0.3)  # event time first — the spike IS the rim moment
+FRAME_OFFSETS = (0.0, 0.3, -0.3)  # refined crossing first, original trigger as fallback
 CONTEXT_SCALE = 2.0  # rim box expanded around its center: net + backboard context
 TARGET_WIDTH = 512   # frames upscaled for the small vision encoder
 VERIFIED_CONFIDENCE = 0.85    # same scale as the gemini verify pass
@@ -144,7 +144,7 @@ def verify_events(video: Path, events: list[CandidateEvent],
     for event in events:
         confirmed = False
         for offset in FRAME_OFFSETS:
-            t = min(max(event.t + offset, 0.0), max(duration - 0.05, 0.0))
+            t = min(max(event.anchor_t + offset, 0.0), max(duration - 0.05, 0.0))
             try:
                 png = extract_context_frame(video, t, rim_box, dims)
             except ffmpeg.FFmpegError:

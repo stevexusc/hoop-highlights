@@ -21,7 +21,9 @@ MATCH_VERSION = 1
 PROFILE_FILENAME = "profile.json"
 MATCH_FILENAME = "player_matches.json"
 FRAME_WIDTH = 1280
-FRAME_OFFSETS = (-1.0, -0.5, 0.0)
+# The make is registered when the ball reaches the rim. The shooter/release is normally
+# visible 1–4 seconds earlier; sampling only t-1..t found players standing near the hoop.
+FRAME_OFFSETS = (-3.5, -2.75, -2.0, -1.25)
 MAX_POSITIVE_DISTANCE = 0.28
 MIN_MARGIN = 0.025
 MIN_DETECTION_CONFIDENCE = 0.4
@@ -229,9 +231,11 @@ def suggest_for_clips(video: Path, workdir: Path, profile_dir: Path) -> dict[str
     for clip in clips:
         index = int(clip["index"])
         event_time = float(clip["t"])
+        anchor_time = float(clip.get("anchor_t", event_time))
         samples: list[dict[str, Any]] = []
         for offset in FRAME_OFFSETS:
-            frame_time = min(max(0.0, event_time + offset), max(0.0, duration - 0.05))
+            frame_time = min(max(float(clip.get("start", 0.0)), anchor_time + offset),
+                             min(float(clip.get("end", duration)), duration) - 0.05)
             frame = frames_dir / f"clip_{index:03d}_{frame_time:.1f}.jpg"
             ffmpeg.save_frame(video, frame_time, FRAME_WIDTH, frame)
             ranking = match_image(profile_dir, frame)
@@ -269,7 +273,7 @@ def suggest_for_clips(video: Path, workdir: Path, profile_dir: Path) -> dict[str
         "version": MATCH_VERSION,
         "profile": {"id": profile["id"], "name": profile["name"]},
         "video": video.name,
-        "automatic_eligible": False,
+        "automatic_eligible": bool(profile.get("automatic_eligible", False)),
         "clips": results,
     }
     out = workdir / MATCH_FILENAME

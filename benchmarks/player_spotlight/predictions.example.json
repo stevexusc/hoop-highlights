@@ -1,0 +1,32 @@
+{
+  "arm": {
+    "name": "deterministic-example",
+    "version": "1",
+    "model_checksum": null,
+    "license": "project test fixture"
+  },
+  "clips": [
+    {
+      "clip_id": "example-game-001",
+      "status": "complete",
+      "frames": [
+        {
+          "t_s": 0.0,
+          "target_visible": true,
+          "target_center": [100.0, 80.0],
+          "target_height": 120.0,
+          "marker_center": [103.0, 82.0],
+          "same_identity": true
+        }
+      ],
+      "identity_switch": false,
+      "wrong_person_spans": [],
+      "corrections": 0,
+      "setup_s": 2.1,
+      "processing_s": 0.4,
+      "peak_memory_mb": 100.0,
+      "reacquisition_attempted": false,
+      "clean_install": true
+    }
+  ]
+}

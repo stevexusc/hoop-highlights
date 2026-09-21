@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "fixture_id": "player-spotlight-v1",
+  "status": "draft",
+  "target_clip_count": 50,
+  "clip_duration_s": 5.0,
+  "blind_holdout_fraction": 0.25,
+  "annotation_interval_frames": 5,
+  "marker_success_threshold_target_heights": 0.5,
+  "privacy": {
+    "footage": "local-only",
+    "publish_frames": false,
+    "publish_aggregate_metrics": true
+  },
+  "target_identity": {
+    "player_id": "p00",
+    "label": "Primary player",
+    "source": "human",
+    "same_player_across_games": true,
+    "game_appearances": {
+      "2026-07-19": {
+        "uniform": "black",
+        "jersey_number": null,
+        "private_reference": "private/identity-references/2026-07-19-black.png"
+      },
+      "2026-07-26": {
+        "uniform": "dark blue",
+        "jersey_number": 15,
+        "private_reference": "private/identity-references/2026-07-26-dark-blue-15.png"
+      }
+    },
+    "note": "Owner supplied the per-game appearance mapping. July 19 is a game date, not a jersey number; this is annotation truth, not model-derived jersey recognition."
+  },
+  "candidate_inventory": [
+    {
+      "game_id": "2026-07-26",
+      "source": "out/DJI_20260726143727_0347_D.MP4",
+      "prepared_clips": 36,
+      "prepared_clip_glob": "out/review/clip_*.mp4"
+    },
+    {
+      "game_id": "2026-07-19",
+      "source": "out/DJI_20260719144233_0334_D.MP4",
+      "prepared_clips": 0,
+      "note": "Second-game source is local; select at least 14 diverse target-visible windows after the Primary player is identified."
+    }
+  ],
+  "clips": []
+}

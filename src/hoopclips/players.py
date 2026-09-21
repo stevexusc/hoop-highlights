@@ -1,11 +1,9 @@
-"""Player roster, pick, and rank — research-honest attribution support.
+"""Coarse motion/color hints for ordering review.
 
-Automatic "who scored" attribution is unsolved (research SOTA ≈ 4.6 %), so this module
-does only what works reliably on fixed-camera footage: find the distinct *moving*
-clothing colors by frame differencing (pure stdlib over small ffmpeg-extracted PPM
-frames), show the human thumbnail evidence, and rank candidate events by the picked
-color's share of motion. A color roster merges same-colored players, and rank is a
-presence hint, not attribution — the human confirm step stays the precision filter.
+This module finds broad moving-color regions by frame differencing and ranks candidate
+events by a selected color's share of motion. A hint may merge teammates, the ball,
+shadows, and background changes. Its ``cXX`` ids are therefore never player identities,
+spotlight targets, or scorer attribution.
 """
 from __future__ import annotations
 
@@ -172,7 +170,7 @@ def scan(video: Path, workdir: Path, samples: int = 8,
 
     players = []
     for i, (name, count) in enumerate(kept, start=1):
-        player_id = f"p{i:02d}"
+        player_id = f"c{i:02d}"
         # thumbnail evidence from the highest-motion sample times — one frame was not
         # enough to tell a jersey from the ball or a shadow on real footage
         top = sorted(samples[name], key=lambda s: s[0], reverse=True)[:THUMBS_PER_PLAYER]
@@ -209,7 +207,7 @@ def scan(video: Path, workdir: Path, samples: int = 8,
             }
         )
 
-    roster = {"version": 1, "video": video.name, "basis": basis,
+    roster = {"version": 2, "kind": "motion_color_hints", "video": video.name, "basis": basis,
               "players": players, "selected": None}
     save_roster(roster, workdir)
     return roster
@@ -256,7 +254,7 @@ def save_clip_players(payload: dict, workdir: Path) -> None:
 def resolve_player(roster: dict, clip_players: dict, key: str) -> tuple[str, set[int]]:
     """Resolve a ``--player`` key to (label, set of associated clip indices).
 
-    `key` matches, in order: a roster id (``p01``), a roster color (``red``), the picked
+    `key` matches, in order: a hint id (``c01``), a color (``red``), the picked
     display name, or an exact attributed-player label carried from the input. Returns the
     clips associated with that player from either source (presence hint OR attribution).
     Raises ``PlayersError`` listing the choices when nothing matches.

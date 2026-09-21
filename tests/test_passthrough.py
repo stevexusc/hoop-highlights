@@ -12,8 +12,11 @@ from hoopclips import ffmpeg
 from hoopclips.detectors.passthrough import (
     analysis_box,
     below_rim_count,
+    downward_ball_trajectory,
     filter_candidates,
+    is_ball_track_pixel,
     passes_through,
+    transient_below_counts,
 )
 from hoopclips.detectors.rim import RimDetector, parse_rim_spec
 from hoopclips.events import CandidateEvent
@@ -25,6 +28,7 @@ from hoopclips.events import CandidateEvent
 BALL = (200, 100, 40)
 GREEN = (46, 93, 58)   # court — not a ball pixel
 WHITE = (220, 220, 220)  # net/wall — not a ball pixel
+RED_PANEL = (238, 48, 45)  # uploaded games use a bright red/white panelled ball
 
 
 def _rgb_frame(width: int, height: int, fill, blocks) -> bytes:
@@ -96,6 +100,205 @@ def test_passes_through_just_under_below_px_does_not_count():
     assert passes_through([7, 7, 7], min_below_frames=2, below_px=8) is False
 
 
+def test_transient_counts_remove_static_orange_but_keep_a_moving_ball():
+    width, height, line = 24, 10, 4
+    frames = []
+    for index in range(5):
+        # Static 3x3 orange block at left in every frame.  A second 3x3 block moves
+        # horizontally and occupies each pixel for only one frame.
+        frames.append(_rgb_frame(width, height, GREEN, [
+            (0, 6, 3, 9, BALL),
+            (4 + index * 4, 6, 7 + index * 4, 9, BALL),
+        ]))
+    counts = transient_below_counts(width, height, frames, line)
+    assert counts == [9, 9, 9, 9, 9]
+    assert passes_through(counts, min_below_frames=2, below_px=8)
+
+
+def test_transient_counts_remove_a_static_orange_false_positive():
+    frames = [
+        _rgb_frame(10, 10, GREEN, [(2, 6, 5, 9, BALL)])
+        for _ in range(5)
+    ]
+    counts = transient_below_counts(10, 10, frames, rim_bottom_local=5)
+    assert counts == [0, 0, 0, 0, 0]
+    assert not passes_through(counts)
+
+
+def test_rim_tracker_accepts_bright_red_ball_panel_but_not_white_net():
+    assert is_ball_track_pixel(*RED_PANEL)
+    assert not is_ball_track_pixel(*WHITE)
+
+
+def test_downward_ball_trajectory_accepts_red_white_ball_panel():
+    frames = []
+    for x, y in [(30, 18), (30, 24), (30, 38), (30, 48)]:
+        frames.append(_rgb_frame(60, 80, GREEN, [
+            (x - 3, y - 3, x + 4, y + 4, RED_PANEL),
+        ]))
+    assert downward_ball_trajectory(
+        60, 80, frames,
+        rim_bottom_local=30,
+        rim_left_local=20,
+        rim_width=20,
+        rim_height=20,
+    ) is not None
+
+
+# --- connected ball trajectory -------------------------------------------------
+
+def _trajectory_frames(points, *, width=60, height=80, size=7):
+    """Frames containing one compact orange square at each ``(x, y)`` centre."""
+    frames = []
+    radius = size // 2
+    for x, y in points:
+        frames.append(_rgb_frame(width, height, GREEN, [
+            (x - radius, y - radius, x + radius + 1, y + radius + 1, BALL),
+        ]))
+    return frames
+
+
+def _trajectory(points):
+    return downward_ball_trajectory(
+        60, 80, _trajectory_frames(points),
+        rim_bottom_local=30,
+        rim_left_local=20,
+        rim_width=20,
+        rim_height=20,
+    )
+
+
+def test_downward_ball_trajectory_accepts_a_centred_rim_crossing():
+    evidence = _trajectory([(30, 18), (30, 24), (30, 38), (30, 48)])
+    assert evidence is not None
+    assert evidence.frames == 4
+    assert evidence.crossing_x == pytest.approx(30)
+    assert 0.5 < evidence.confidence < 1.0
+
+
+def test_downward_ball_trajectory_rejects_a_miss_beside_the_rim():
+    # It crosses the same horizontal plane but remains outside the central rim gate.
+    assert _trajectory([(21, 18), (21, 24), (21, 38), (21, 48)]) is None
+
+
+def test_downward_ball_trajectory_rejects_an_upward_bounce():
+    assert _trajectory([(30, 48), (30, 38), (30, 24), (30, 18)]) is None
+
+
+def test_downward_ball_trajectory_rejects_a_foreground_sized_object():
+    frames = _trajectory_frames(
+        [(30, 18), (30, 26), (30, 45)],
+        size=31,
+    )
+    assert downward_ball_trajectory(
+        60, 80, frames,
+        rim_bottom_local=30,
+        rim_left_local=20,
+        rim_width=20,
+        rim_height=20,
+    ) is None
+
+
+def test_downward_ball_trajectory_links_across_one_missing_compressed_frame():
+    blank = _rgb_frame(60, 80, GREEN, [])
+    frames = [
+        _trajectory_frames([(30, 18)])[0],
+        blank,
+        _trajectory_frames([(30, 38)])[0],
+        _trajectory_frames([(30, 48)])[0],
+    ]
+    assert downward_ball_trajectory(
+        60, 80, frames,
+        rim_bottom_local=30,
+        rim_left_local=20,
+        rim_width=20,
+        rim_height=20,
+    ) is not None
+
+
+def test_downward_ball_trajectory_links_across_two_missing_frames():
+    blank = _rgb_frame(60, 80, GREEN, [])
+    frames = [
+        _trajectory_frames([(30, 18)])[0],
+        blank,
+        blank,
+        _trajectory_frames([(30, 38)])[0],
+        _trajectory_frames([(30, 48)])[0],
+    ]
+    assert downward_ball_trajectory(
+        60, 80, frames,
+        rim_bottom_local=30,
+        rim_left_local=20,
+        rim_width=20,
+        rim_height=20,
+    ) is not None
+
+
+def test_downward_ball_trajectory_does_not_link_across_three_missing_frames():
+    blank = _rgb_frame(60, 80, GREEN, [])
+    frames = [
+        _trajectory_frames([(30, 18)])[0],
+        blank,
+        blank,
+        blank,
+        _trajectory_frames([(30, 38)])[0],
+        _trajectory_frames([(30, 48)])[0],
+    ]
+    assert downward_ball_trajectory(
+        60, 80, frames,
+        rim_bottom_local=30,
+        rim_left_local=20,
+        rim_width=20,
+        rim_height=20,
+    ) is None
+
+
+def test_relaxed_gap_fallback_rejects_crossing_at_rim_edge():
+    blank = _rgb_frame(60, 80, GREEN, [])
+    frames = [
+        _trajectory_frames([(34, 18)])[0],
+        blank,
+        blank,
+        _trajectory_frames([(34, 38)])[0],
+        _trajectory_frames([(34, 48)])[0],
+    ]
+    assert downward_ball_trajectory(
+        60, 80, frames,
+        rim_bottom_local=30,
+        rim_left_local=20,
+        rim_width=20,
+        rim_height=20,
+    ) is None
+
+
+def test_downward_ball_trajectory_keeps_small_coloured_panel_on_large_ball():
+    frames = _trajectory_frames(
+        [(30, 18), (30, 26), (30, 45)],
+        size=5,
+    )
+    assert downward_ball_trajectory(
+        60, 80, frames,
+        rim_bottom_local=30,
+        rim_left_local=5,
+        rim_width=50,
+        rim_height=50,
+    ) is not None
+
+
+def test_downward_ball_trajectory_rejects_tiny_skin_coloured_fragments():
+    frames = _trajectory_frames(
+        [(30, 18), (30, 28), (30, 45)],
+        size=3,
+    )
+    assert downward_ball_trajectory(
+        60, 80, frames,
+        rim_bottom_local=30,
+        rim_left_local=5,
+        rim_width=50,
+        rim_height=50,
+    ) is None
+
+
 # --- analysis_box (pure geometry) -----------------------------------------------
 
 def test_analysis_box_widens_keeps_top_extends_down_clamped():
@@ -127,6 +330,12 @@ def test_analysis_box_clamps_height_to_frame_bottom():
     assert y == 180
     assert y + h <= 240
     assert h == 240 - 180  # clamped flush to the bottom
+
+
+def test_analysis_box_does_not_scale_net_region_with_a_tall_rim_box():
+    # Auto-located boxes may be tall; only the first 110 px below the rim is relevant.
+    x, y, w, h = analysis_box((150, 70, 100, 120), (640, 480))
+    assert h == 120 + 110
 
 
 # --- filter_candidates (ffmpeg-driven, over the rim_make_video fixture) ---------

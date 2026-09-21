@@ -195,7 +195,7 @@ def given_ranking_file(ctx, v1, v2):
     import json
 
     payload = {
-        "version": 1, "player": "p01", "color": "red",
+        "version": 1, "player": "c01", "color": "red",
         "events": [
             {"index": 1, "t": 3.0, "score": 0.4, "verdict": v1},
             {"index": 2, "t": 6.0, "score": 0.01, "verdict": v2},

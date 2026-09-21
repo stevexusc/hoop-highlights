@@ -45,6 +45,10 @@ def _build_workdir(tmp_path: Path) -> Path:
     (wd / "review").mkdir()
     (wd / "confirmed" / "clip_001_t2.0.mp4").write_bytes(b"x")
     (wd / "review" / "clip_002_t5.0.mp4").write_bytes(b"x")
+    from hoopclips import annotations
+    state = annotations.default_state()
+    state["shot_reviews"]["2"] = {"decision": "deny", "source": "human"}
+    annotations.save_state(wd, state)
 
     return wd
 
@@ -110,7 +114,7 @@ def test_capture_labels_and_rows(tmp_path, monkeypatch) -> None:
     assert isinstance(r1["frames"], list)
     assert len(r1["frames"]) > 0
 
-    # event_index 2 → review → non_make
+    # event_index 2 → explicitly denied review clip → non_make
     r2 = by_index[2]
     assert r2["label"] == "non_make"
     assert r2["game_id"] == "g"
@@ -218,6 +222,47 @@ def test_capture_records_player_attribution(tmp_path, monkeypatch) -> None:
     rows = [json.loads(line) for line in (dataset_root / "manifest.jsonl").read_text().splitlines()]
     by_index = {r["event_index"]: r for r in rows}
     assert by_index[1]["player"] == "jersey-23"
+    assert by_index[1]["player_source"] == "imported"
+    assert by_index[1]["scorer"] == {
+        "player": "jersey-23", "label": "jersey-23", "source": "imported",
+    }
+    assert by_index[2]["player"] is None
+    assert by_index[2]["scorer"] is None
+    assert by_index[2]["target_presence"] is None
+    assert by_index[2]["target_highlight"] is None
+    assert by_index[2]["spotlight"] is None
+
+
+def test_capture_prefers_resolved_human_scorer(tmp_path, monkeypatch) -> None:
+    """A deliberate correction overrides imported attribution with provenance."""
+    _stub_save_frame(monkeypatch)
+    from hoopclips import dataset
+
+    wd = _build_workdir(tmp_path)
+    dataset_root = tmp_path / "ds"
+    save_events(
+        [
+            CandidateEvent(t=2.0, source="manual", player="automated-player"),
+            CandidateEvent(t=5.0, source="manual"),
+        ],
+        wd / "candidates.json",
+        video={"name": "g.mp4", "size": 111, "mtime_ns": 222},
+    )
+
+    dataset.capture(
+        wd,
+        dataset_root=dataset_root,
+        scorers={1: {"player": "p05", "label": "Player 5", "source": "human"}},
+    )
+
+    rows = [
+        json.loads(line)
+        for line in (dataset_root / "manifest.jsonl").read_text().splitlines()
+    ]
+    by_index = {row["event_index"]: row for row in rows}
+    assert by_index[1]["player"] == "p05"
+    assert by_index[1]["player_source"] == "human"
+    assert by_index[1]["scorer"]["label"] == "Player 5"
     assert by_index[2]["player"] is None
 
 

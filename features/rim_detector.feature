@@ -1,9 +1,11 @@
-Feature: Rim detector — ball-at-the-rim moments from an orange-pixel scan
+Feature: Rim detector — tracked ball trajectories through a fixed rim gate
   IDEA-001's frame audit of real fixed-camera footage found that a 10 fps
-  orange-pixel scan of the rim region located every verified make (6/6) while
+  colour-seeded scan of the rim region located every verified make (6/6) while
   the audio detector found 4/6 with ±5 s jitter. This detector promotes that
-  diagnostic to a first-class detector: stdlib + ffmpeg pixel math only, no ML
-  dependencies. The rim region is a one-time per-camera setup, supplied with
+  diagnostic to a first-class detector, then filters it by compact ball shape,
+  scale, motion continuity, and a downward crossing through the rim centre. It is
+  stdlib + ffmpeg pixel math only, with no ML dependencies. The rim region is
+  a one-time per-camera setup, supplied with
   --rim x,y,w,h.
 
   Scenario: A ball dropping through the rim region becomes candidate events at the right times
@@ -50,9 +52,9 @@ Feature: Rim detector — ball-at-the-rim moments from an orange-pixel scan
     Then the detect command succeeds
     And the candidates file contains 1 events
 
-  Scenario: Rim events are cut with tight rim padding by default
+  Scenario: Rim events keep enough tail to include the completed shot
     Given a synthetic rim video with ball drops through the rim at 6.2 and 15.2 seconds
     And a candidates file with a rim event at 6.2 seconds
     When I run cut with default padding
     Then the cut command succeeds
-    And review clip 1 is about 5 seconds long
+    And review clip 1 is about 8 seconds long

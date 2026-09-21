@@ -451,11 +451,79 @@ rendered → Play all → K kept clip 1 + advanced → D denied clip 2 + auto-ex
 grid shows 1 kept outline, Confirm enabled. Suite 163 → 175 (progress plumbing) → 177 (async jobs);
 client validated via node --check + Playwright. Commits a9921bb, f675aca, 74486e0, 89aefd4.
 
+## 2026-08-02 — Replace orange-count pass-through with tracked ball trajectories
+
+A new 23:46 fixed-camera upload exposed the raw-colour abstraction: the auto-box selected only
+the rim's left mounting fragment, and foreground arms, faces, and basketballs generated 13 clips;
+the user confirmed 0/13 were makes. The old pass-through filter counted any moving orange pixels
+below a line, so it could not distinguish image-space overlap from a ball going through the hoop.
+
+The local filter now removes static colour, extracts compact roughly-round connected components,
+rejects impossible near-rim scale and border clipping, links a consistent blob on consecutive
+frames, and requires a downward crossing through a narrow central rim gate. The browser median
+rim finder also joins short horizontal gaps before padding, so glare/net fragmentation cannot
+move the actual opening to the edge of the box. The colour predicate remains only a cheap proposal
+stage; it no longer decides that a basket was made.
+
+Observed verification on the uploaded video:
+
+- Existing cached box `1139,315,73,35`: **13 reported false clips → 0 survivors**.
+- Corrected centred gate `1143,290,165,60`, full 1426 s scan: **16 survivors**; four-frame strips
+  for all 16 visibly show the ball crossing into/below the rim. This is a direct visual audit, not
+  an imported scorekeeper label.
+- Synthetic fixture: **2/2 makes retained**; trajectory/rim unit suite: **48 passed**.
+
+### 01:31 recall regression and whole-hoop guard
+
+The user supplied a known make at `01:31`. The corrected rim scan contained its signal at
+`91.0–91.1s` (local orange baseline about 260, peak 323), but the original whole-game adaptive
+threshold was 419 because exposure and background brightness drifted later in the recording.
+The trajectory was also briefly fragmented by compression/net overlap on alternating frames.
+
+- Long scans now use a rolling 20-second median/98th-percentile threshold, unioned with the
+  validated whole-game threshold so local recall cannot remove earlier candidates.
+- The tracker may bridge one missing sampled frame while retaining its three-detection,
+  compact-shape, direction, scale, and centred-gate requirements.
+- Browser-inferred rim regions have a minimum 8.5% frame width / 5.5% frame height. A server-side
+  guard applies the same expansion to auto boxes, keeping the detected left edge and rim-plane
+  bottom while extending across the whole opening. Manually adjusted boxes remain authoritative.
+- `01:31` is now proposed at **91.1 s** and retained with a **5-frame downward crossing**.
+- Corrected full-game result: **19 review clips**. Four-frame contact strips for all 19 were
+  visually audited; every retained sequence shows the ball entering and descending below the rim.
+
+### Player #15 identity seed and presence audit
+
+The user supplied `00:45–00:46` as a visual identity seed for jersey #15: black sleeveless
+jersey, red/white patterned shorts over black leggings. A frame-by-frame visual pass over all 19
+clips found him in clips **1, 13, and 17**. In each of those clips a different player takes the
+made shot, so the clips are tagged **Player 1 present** in `target_presence`; scorer attribution
+is deliberately unchanged. Reviewed absences are also persisted for the other 16 clips.
+
+### 02:38 red/white-ball recall regression
+
+The user supplied another verified make at `02:38`, shot by a blue-jersey player. Frame
+inspection confirmed the ball crosses the rim around `158.2–158.4s`, but the proposal count
+rose only `291→331` while the local 98th-percentile threshold was `337`. When manually seeded,
+the rotating red/white ball also disappeared from the colour mask for two sampled frames.
+
+- A short temporal-prominence route now proposes isolated half-second pulses even when they
+  sit below the conservative noise percentile. Orange remains supporting proposal evidence;
+  the trajectory still decides whether the event is a make.
+- Pass-through tracking now runs its prior strict configuration first, then a relaxed fallback
+  for smaller coloured panels and two missing samples. Keeping the passes separate prevents
+  small noise blobs from hijacking tracks that the audited strict pass already handled.
+- The relaxed fallback uses a narrower central rim gate. Full-game replay initially recovered
+  an edge-of-rim miss at `22:23.2`; the narrower gate removed it while retaining the verified
+  `02:38` crossing.
+- Full 23:46 rescan with the whole-hoop box produced **22 retained makes**: the prior 19 plus
+  `02:38.2`, `13:35.5`, and `13:47.0`. Fine-grained frame strips confirmed all three additions
+  pass through the net. Player #15 is also present at `13:35.5` and `13:47.0`.
+
 ## 2026-08-09 — Learn Player 1 from corrected boxes
 
-Three explicit visual examples are authoritative: `00:45`, `01:31`, and the sixth player
-from the right at `02:38`. The previously selected airborne player at `02:38` is retained
-as a hard negative.
+The earlier whole-game color/presence audit was rejected by the user. Three explicit visual
+examples are now authoritative: `00:45`, `01:31`, and the sixth player from the right at
+`02:38`. The previously selected airborne player at `02:38` is retained as a hard negative.
 
 Added a private, local `player-profiles/player-1` profile and two CLI stages:
 
@@ -468,3 +536,46 @@ This is review-first appearance matching, not scorer inference or temporal track
 remains `automatic_eligible: false`. Validation on the three authoritative moments ranked the
 correct player first in **3/3** clips; two cleared the conservative separation gate and one stayed
 `needs_review` because another player was visually close.
+
+## 2026-09-15/16 — Shot timing, per-part calibration, and safe recuts
+
+Implemented the scoped work in `docs/SHOT_ACCURACY_IMPLEMENTATION_PLAN.md` after the
+user authorized implementation and verification. Source inspection and frame overviews
+identified changed camera framing between equal-resolution files; the browser now stores
+and detects each part's geometry independently. Optional physical-opening coordinates
+separate the tracking gate from the analysis crop.
+
+Trajectory verification now expands inconclusive windows and retries at 30 fps, stores
+interpolated crossing time, explains uncertainty, and resumes configuration-matched
+diagnostic decisions. Cutting uses the refined anchor without changing the original
+event identity, clamps to source-part bounds, stages encodes, archives prior reviews, and
+remaps only unique identities. Review displays and filters tracked versus uncertain clips.
+Benchmarks use optimal one-to-one time matching and withhold precision for incomplete labels.
+
+Validation: 296 tests passed in 90.90 seconds, including ten fresh-discovery private-footage
+cases, synthetic timing/occlusion/failure cases, HTTP workflows, UI helper execution,
+safe-recut tests, cache reuse/invalidation, and an emitted-media validation command.
+Live browser automation was unavailable (`No browser is available`, browser list `[]`);
+no visual browser test is claimed. The original four output manifests remain byte-identical
+to their captured baseline. Full-game results and remaining limits are recorded in
+`benchmarks/results/20260915-shot-accuracy/REPORT.md`; audit output is isolated from the
+user's `out-20260802-player15/` review state. Nothing was committed or published.
+
+Completed full-game audit: 1,001 clips (142 tracked, 859 uncertain), 13/13 labelled moments
+matched within one second versus 7/13 originally, and 11/13 matched by tracked crossings.
+All 1,001 media files pass duration/identity/anchor/source-boundary validation. The matched
+clips keep at least 3.67s after each mark; ten development-case clips were visually inspected
+as frame strips. Resumed detection took 22.18 minutes and cutting 14.63 minutes. Precision
+is not established, and the much larger uncertain queue remains a substantial review cost.
+
+### Pre-publication review — explicit negative labels
+
+Review reproduced an inherited unsafe convention exposed by the new uncertainty filter:
+confirming one visible clip exported untouched hidden candidates as `non_make`. Fixed the
+integration by persisting explicit human denials in `shot_reviews`, submitting them from
+grid/keyboard review and CLI `--deny`, excluding unreviewed clips, and retracting stale
+negative rows when decisions change. Recuts remap denials by event identity. Regression
+coverage includes real HTTP/media export, JavaScript submission, Deny-only CLI, conflicting
+decisions, recuts, corrections, and preservation of other games' dataset rows. The user
+authorized committing the integrated source/tests/docs on a new `shot-accuracy` branch;
+private footage, generated media, and unrelated scratch outputs remain local.

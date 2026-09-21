@@ -6,8 +6,8 @@ dataset_dir() -> Path
     Resolves the dataset root from $HOOPCLIPS_DATASET or 'dataset'.
 
 capture(workdir, *, dataset_root=None, frames=DEFAULT_FRAMES,
-        width=DEFAULT_WIDTH, venue=None) -> dict[str, int]
-    Scans confirmed/ and review/ in *workdir*, extracts frame crops, and
+        width=DEFAULT_WIDTH, venue=None, scorers=None) -> dict[str, int]
+    Scans confirmed/ and explicitly denied review/ clips in *workdir*, extracts frame crops, and
     upserts rows into <dataset_root>/manifest.jsonl.
     Returns {"make": <n>, "non_make": <n>} for rows captured this call.
 """
@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from hoopclips import ffmpeg, events as events_mod
+from hoopclips import annotations, ffmpeg, events as events_mod
 
 # ---------------------------------------------------------------------------
 # Module constants
@@ -53,6 +53,8 @@ def capture(
     frames: int = DEFAULT_FRAMES,
     width: int = DEFAULT_WIDTH,
     venue: str | None = None,
+    scorers: dict[int, dict[str, str]] | None = None,
+    shooters: dict[int, str] | None = None,
 ) -> dict[str, int]:
     """Capture labeled frame crops from a confirmed workdir and upsert into the manifest.
 
@@ -70,6 +72,10 @@ def capture(
     venue:
         Optional venue label written to each row.  Falls back to
         ``$HOOPCLIPS_VENUE`` if unset.
+    scorers:
+        Optional resolved ``clip_index -> {player,label,source}`` attribution. Source is
+        one of ``default``, ``human``, or ``imported``. The legacy ``shooters`` mapping
+        remains accepted for callers that have not migrated.
 
     Returns
     -------
@@ -103,10 +109,12 @@ def capture(
     game_id = Path(video["name"]).stem if video else workdir.name
 
     # ------------------------------------------------------------------
-    # Collect positives (confirmed) and negatives (review)
+    # Collect positives (confirmed) and explicitly denied negatives. Mere presence
+    # in review/ means pending review, including candidates hidden by a UI filter.
     # ------------------------------------------------------------------
     confirmed_dir = workdir / "confirmed"
     review_dir = workdir / "review"
+    denied = annotations.load_state(workdir)["shot_reviews"]
 
     positives: list[tuple[Path, str]] = [
         (p, "make")
@@ -115,6 +123,7 @@ def capture(
     negatives: list[tuple[Path, str]] = [
         (p, "non_make")
         for p in (sorted(review_dir.glob("clip_*.mp4")) if review_dir.exists() else [])
+        if denied.get(str(_clip_index(p))) == {"decision": "deny", "source": "human"}
     ]
     all_clips = positives + negatives
 
@@ -137,7 +146,7 @@ def capture(
             # If either is missing, skip — defensive against stale files
             continue
 
-        event_offset = event.t - clip_meta["start"]
+        event_offset = clip_meta.get("anchor_t", event.anchor_t) - clip_meta["start"]
         frame_paths: list[str] = []
 
         clip_stem = clip_path.stem
@@ -151,6 +160,17 @@ def capture(
                 # Best-effort: skip frames that fail
                 continue
 
+        scorer = (scorers or {}).get(clip_index)
+        if scorer is None and (shooters or {}).get(clip_index):
+            player = (shooters or {})[clip_index]
+            scorer = {"player": player, "label": player, "source": "human"}
+        if scorer is None and event.player:
+            scorer = {
+                "player": event.player,
+                "label": event.player,
+                "source": "imported",
+            }
+
         row: dict[str, Any] = {
             "game_id": game_id,
             "video": video,
@@ -160,7 +180,14 @@ def capture(
             "detector": event.source,
             "detector_confidence": event.confidence,
             "detector_note": event.note,
-            "player": event.player or None,  # exact attribution if the input carried one
+            # ``player`` remains as a compatibility projection. New consumers use the
+            # provenance-bearing scorer object and keep spotlight/presence independent.
+            "player": scorer["player"] if scorer else None,
+            "player_source": scorer["source"] if scorer else None,
+            "scorer": scorer,
+            "target_presence": None,
+            "target_highlight": None,
+            "spotlight": None,
             "frames": frame_paths,
             "venue": resolved_venue,
             "captured_at": datetime.now(timezone.utc).isoformat(),
@@ -179,8 +206,6 @@ def capture(
             return (vid["size"], vid["mtime_ns"], row["event_index"])
         return (row["game_id"], row["event_index"])
 
-    new_keys = {_key(r) for r in new_rows}
-
     existing_rows: list[dict[str, Any]] = []
     if manifest_path.exists():
         for line in manifest_path.read_text().splitlines():
@@ -188,8 +213,10 @@ def capture(
             if line:
                 existing_rows.append(json.loads(line))
 
-    # Keep existing rows whose key is NOT being replaced
-    kept = [r for r in existing_rows if _key(r) not in new_keys]
+    # Refresh the current game's complete labelled snapshot. This also removes stale
+    # negatives when a denial becomes unavailable/unreviewed, without touching other games.
+    identity = (video["size"], video["mtime_ns"]) if video else (game_id,)
+    kept = [r for r in existing_rows if _key(r)[:-1] != identity]
     final_rows = kept + new_rows
 
     content = "\n".join(json.dumps(r, separators=(",", ":")) for r in final_rows)
@@ -201,3 +228,10 @@ def capture(
     make_count = sum(1 for r in new_rows if r["label"] == "make")
     non_make_count = sum(1 for r in new_rows if r["label"] == "non_make")
     return {"make": make_count, "non_make": non_make_count}
+
+
+def _clip_index(path: Path) -> int | None:
+    try:
+        return int(path.name.split("_")[1])
+    except (ValueError, IndexError):
+        return None

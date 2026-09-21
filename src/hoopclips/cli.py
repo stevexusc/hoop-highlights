@@ -65,26 +65,32 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_video_argument(cut)
     cut.add_argument("--workdir", required=True, type=Path)
     cut.add_argument("--pre", type=float, default=4.0, help="pre-roll seconds (default 4)")
-    cut.add_argument("--post", type=float, default=1.0, help="post-roll seconds (default 1)")
+    cut.add_argument("--post", type=float, default=4.0, help="post-roll seconds (default 4)")
 
     confirm = sub.add_parser("confirm", help="move keeper clips to <workdir>/confirmed/")
     confirm.add_argument("--workdir", required=True, type=Path)
-    confirm.add_argument("--keep", required=True,
+    confirm.add_argument("--keep", default="",
                          help="clip indices, ranges, or 'all' — e.g. 1,3-5,7 or all")
+    confirm.add_argument("--deny", default="",
+                         help="explicitly reviewed non-makes; unreviewed clips are excluded from training")
     confirm.add_argument("--no-dataset", action="store_true",
                          help="skip automatic dataset capture after confirming")
     confirm.add_argument("--dataset", type=Path, default=None,
                          help="dataset root directory (default: $HOOPCLIPS_DATASET or dataset/)")
     confirm.add_argument("--venue", default=None,
                          help="optional venue label written into each manifest row")
+    confirm.add_argument(
+        "--primary-player-name", default=None,
+        help="optional one-time display name for the project p00 Primary player",
+    )
 
     assemble = sub.add_parser("assemble", help="concat confirmed clips into the final reel")
     assemble.add_argument("--workdir", required=True, type=Path)
     assemble.add_argument("--out", required=True, type=Path)
     assemble.add_argument(
         "--player", default=None,
-        help="only this player's associated clips (roster id, color, name, or attributed "
-             "label); needs clip_players.json from `associate`. Default: all confirmed.",
+        help="only clips resolved to this scorer (p00..p05, Primary name, or imported "
+             "label), with motion/color hints as a compatibility fallback. Default: all.",
     )
 
     status = sub.add_parser("status", help="show pipeline progress and the next step")
@@ -98,14 +104,14 @@ def _build_parser() -> argparse.ArgumentParser:
                                  "there (default: the current directory)")
 
     players = sub.add_parser(
-        "players", help="scan for distinct moving player colors → roster + thumbnails"
+        "players", help="scan coarse moving-color regions → non-identity hints + thumbnails"
     )
     _add_video_argument(players)
     players.add_argument("--workdir", required=True, type=Path)
 
     pick = sub.add_parser("pick", help="pick whose highlights to produce (roster id or color)")
     pick.add_argument("--workdir", required=True, type=Path)
-    pick.add_argument("--player", required=True, help="roster id (p01) or color (red)")
+    pick.add_argument("--player", required=True, help="motion hint id (c01) or color (red)")
     pick.add_argument("--name", help="optional display name for the picked player")
 
     rank = sub.add_parser("rank", help="rank candidate events by the picked player's presence")
@@ -153,7 +159,7 @@ def _build_parser() -> argparse.ArgumentParser:
     run = sub.add_parser("run", help="detect + cut in one step")
     _add_detect_arguments(run)
     run.add_argument("--pre", type=float, default=4.0)
-    run.add_argument("--post", type=float, default=1.0)
+    run.add_argument("--post", type=float, default=4.0)
 
     serve = sub.add_parser("serve", help="launch the local web UI over the pipeline")
     serve.add_argument("--workdir", required=True, type=Path)
@@ -198,9 +204,11 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "confirm":
             pipeline.confirm(
                 args.workdir, args.keep,
+                deny_spec=args.deny,
                 capture_dataset=not args.no_dataset,
                 dataset_root=args.dataset,
                 venue=args.venue,
+                primary_player_name=args.primary_player_name,
             )
         elif args.command == "assemble":
             pipeline.assemble(args.workdir, args.out, player=args.player)

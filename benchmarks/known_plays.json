@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "source": "DJI_20260809155314_0010_D",
+  "rim_box": [1080, 275, 180, 80],
+  "plays": [
+    {
+      "user_time": "03:35",
+      "rim_event_seconds": 214.1,
+      "player": "p01",
+      "role": "assist",
+      "made_basket": true
+    },
+    {
+      "user_time": "05:46",
+      "rim_event_seconds": 345.6,
+      "player": "p01",
+      "role": "shot",
+      "made_basket": true
+    },
+    {
+      "user_time": "09:15",
+      "rim_event_seconds": 554.4,
+      "player": "p01",
+      "role": "assist",
+      "made_basket": true
+    },
+    {
+      "user_time": "11:20",
+      "rim_event_seconds": 679.2,
+      "player": "p01",
+      "role": "shot",
+      "made_basket": true
+    }
+  ]
+}

@@ -70,21 +70,21 @@ def _stub_shares(monkeypatch, mapping: dict[float, dict[str, int]], duration: fl
 
 def test_associate_scores_all_colors_and_thresholds(monkeypatch) -> None:
     """Clip 1: red 60% / blue 40% → both present. Clip 2: blue 95% → only blue present."""
-    roster = [{"id": "p01", "color": "red"}, {"id": "p02", "color": "blue"}]
+    roster = [{"id": "c01", "color": "red"}, {"id": "c02", "color": "blue"}]
     events = [CandidateEvent(t=4.0), CandidateEvent(t=16.0)]
     _stub_shares(monkeypatch, {4.0: {"red": 60, "blue": 40}, 16.0: {"red": 5, "blue": 95}})
 
     clips = players.associate_events(Path("game.mp4"), events, roster)
 
     assert clips[0]["color_shares"] == {"red": 0.6, "blue": 0.4}
-    assert set(clips[0]["players"]) == {"p01", "p02"}
+    assert set(clips[0]["players"]) == {"c01", "c02"}
     assert clips[1]["color_shares"] == {"red": 0.05, "blue": 0.95}
-    assert clips[1]["players"] == ["p02"]  # red 5% is below PRESENCE_SHARE
+    assert clips[1]["players"] == ["c02"]  # red 5% is below PRESENCE_SHARE
 
 
 def test_associate_records_exact_attribution(monkeypatch) -> None:
     """An event carrying a player label records it as attributed_player (exact source)."""
-    roster = [{"id": "p01", "color": "red"}]
+    roster = [{"id": "c01", "color": "red"}]
     events = [CandidateEvent(t=4.0, player="jersey-23"), CandidateEvent(t=16.0)]
     _stub_shares(monkeypatch, {4.0: {"red": 100}, 16.0: {"red": 100}})
 
@@ -96,12 +96,12 @@ def test_associate_records_exact_attribution(monkeypatch) -> None:
 
 def test_associate_merges_same_colored_players(monkeypatch) -> None:
     """Honesty: two same-colored roster ids both get associated (the merge is explicit)."""
-    roster = [{"id": "p01", "color": "red"}, {"id": "p02", "color": "red"}]
+    roster = [{"id": "c01", "color": "red"}, {"id": "c02", "color": "red"}]
     events = [CandidateEvent(t=4.0)]
     _stub_shares(monkeypatch, {4.0: {"red": 100}})
 
     clips = players.associate_events(Path("game.mp4"), events, roster)
-    assert set(clips[0]["players"]) == {"p01", "p02"}
+    assert set(clips[0]["players"]) == {"c01", "c02"}
 
 
 # ---------------------------------------------------------------------------
@@ -109,15 +109,15 @@ def test_associate_merges_same_colored_players(monkeypatch) -> None:
 # ---------------------------------------------------------------------------
 
 _ROSTER = {
-    "players": [{"id": "p01", "color": "red"}, {"id": "p02", "color": "blue"}],
-    "selected": "p01",
+    "players": [{"id": "c01", "color": "red"}, {"id": "c02", "color": "blue"}],
+    "selected": "c01",
     "selected_name": "Sam",
 }
 _CLIP_PLAYERS = {
     "clips": [
-        {"index": 1, "players": ["p01", "p02"], "attributed_player": "jersey-23"},
-        {"index": 2, "players": ["p02"], "attributed_player": None},
-        {"index": 3, "players": ["p01"], "attributed_player": "jersey-23"},
+        {"index": 1, "players": ["c01", "c02"], "attributed_player": "jersey-23"},
+        {"index": 2, "players": ["c02"], "attributed_player": None},
+        {"index": 3, "players": ["c01"], "attributed_player": "jersey-23"},
     ]
 }
 
@@ -128,14 +128,14 @@ def test_resolve_by_color() -> None:
 
 
 def test_resolve_by_roster_id() -> None:
-    label, indices = players.resolve_player(_ROSTER, _CLIP_PLAYERS, "p01")
+    label, indices = players.resolve_player(_ROSTER, _CLIP_PLAYERS, "c01")
     assert indices == {1, 3}
 
 
 def test_resolve_by_selected_name() -> None:
     label, indices = players.resolve_player(_ROSTER, _CLIP_PLAYERS, "Sam")
     assert label == "Sam"
-    assert indices == {1, 3}  # name → selected id p01
+    assert indices == {1, 3}  # name → selected hint id c01
 
 
 def test_resolve_by_attributed_label() -> None:

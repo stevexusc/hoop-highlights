@@ -5,7 +5,7 @@ Feature: Auto-capture dataset on confirm
   Scenario: confirm captures a dataset
     Given a synthetic game video
     And cut candidate clips for 2 events
-    When I confirm keeping clip 1 capturing to a dataset dir
+    When I confirm keeping clip 1 and denying clip 2 capturing to a dataset dir
     Then the manifest has 1 make and 1 non_make row
     And at least one crop PNG exists under the dataset dir
 
@@ -18,6 +18,6 @@ Feature: Auto-capture dataset on confirm
   Scenario: re-confirming the same game does not duplicate rows
     Given a synthetic game video
     And cut candidate clips for 2 events
-    When I confirm keeping clip 1 capturing to a dataset dir
+    When I confirm keeping clip 1 and denying clip 2 capturing to a dataset dir
     And I re-confirm keeping clip 1 against the same dataset dir
     Then the manifest has 1 make and 1 non_make row

@@ -1,9 +1,7 @@
-Feature: Associate clips with players and assemble a per-player reel
-  Detection finds candidate baskets; this feature records WHICH player(s) each clip is
-  associated with, then assembles one player's reel. Two honest sources: a CV PRESENCE
-  HINT (every roster color's motion share per clip — same-colored players still merge),
-  and an EXACT attribution carried from the input (a scorekeeper/jersey label), which is
-  the reliable per-player path. The human confirm step remains the precision filter.
+Feature: Keep motion presence hints separate from exact imported scorer labels
+  CV motion/color association is a coarse presence hint; same-colored players merge.
+  A scorekeeper/jersey label carried by the event is trusted attribution. Neither is a
+  spotlight identity, and the human confirm step remains the precision filter.
 
   Scenario: Associating scores every roster color per candidate clip
     Given a synthetic players video where the red player leaves at halftime

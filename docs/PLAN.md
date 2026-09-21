@@ -101,7 +101,7 @@ machine does what it *can* do reliably on fixed-camera footage and stays a hint:
   stdlib on small ffmpeg-extracted PPM frames), cluster their dominant clothing
   colors → a roster of distinct moving colors with cropped **thumbnail evidence**
   under `<workdir>/players/`. Filesystem is the UI, as with review/.
-- `hoopclips pick --player p01|red [--name Ava]`: record the selection in players.json.
+- `hoopclips pick --player c01|red [--name Ava]`: record the selected motion hint.
 - `hoopclips rank`: for each candidate event, sample frames around it and score the
   picked color's share of moving-region area → ranking.json with
   likely/unsure/unlikely verdicts and a suggested `confirm --keep` line. The human
@@ -153,7 +153,7 @@ just a faster lens over `review/`. Errors with exit 2 ("run cut first") when no 
 ### 2. Roster evidence quality
 
 - Up to 3 thumbnails per roster color, from the 3 highest-motion sample times
-  (`players/p01_blue_1.png` …) — one frame was not enough to tell jersey from
+  (`players/c01_blue_1.png` …) — one frame was not enough to tell jersey from
   ball/shadow on real footage.
 - Honest small-object hint: when every sample's moving-pixel bbox for a color has a
   smallest dimension under 15 % of the frame height, mark the roster entry

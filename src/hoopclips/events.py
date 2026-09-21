@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -21,6 +22,30 @@ class CandidateEvent:
     source: str = "manual"
     note: str = ""
     player: str = ""
+    # t stays the original proposal/import time, including after automatic refinement.
+    crossing_t: float | None = None
+    verification_status: str = "unverified"
+    proposal_id: str = ""
+    source_part: int | None = None
+    hoop_id: int | None = None
+    part_start: float | None = None
+    part_end: float | None = None
+
+    @property
+    def anchor_t(self) -> float:
+        """Clip anchor; trusted manual timestamps are never automatically moved."""
+        if (self.source == "rim" and self.verification_status == "verified_make"
+                and self.crossing_t is not None and math.isfinite(self.crossing_t)):
+            return self.crossing_t
+        return self.t
+
+    def offset(self, seconds: float) -> CandidateEvent:
+        """Move all source-local timestamps to the merged timeline exactly once."""
+        from dataclasses import replace
+        return replace(self, t=self.t + seconds, **{
+            field: getattr(self, field) + seconds if getattr(self, field) is not None else None
+            for field in ("crossing_t", "part_start", "part_end")
+        })
 
 
 def video_signature(video: Path) -> dict:

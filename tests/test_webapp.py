@@ -22,6 +22,7 @@ from pathlib import Path
 
 import pytest
 
+from hoopclips import ffmpeg, manual_benchmarks, pipeline
 from hoopclips.webapp import server
 
 
@@ -85,6 +86,37 @@ def test_stream_multipart_text_and_file(tmp_path):
     assert video_path.exists()
     assert video_path.read_bytes() == b"\x00\x01rawbytes"
     assert video_path == tmp_path / "game.mp4"
+
+
+def test_stream_multipart_streams_multiple_ordered_videos(tmp_path):
+    body, content_type = _multipart([
+        ("video_0", "first.mp4", b"first-part"),
+        ("video_1", "second.mp4", b"second-part"),
+    ])
+
+    parts = server._stream_multipart(
+        io.BytesIO(body), content_type, len(body), tmp_path
+    )
+
+    assert parts["video_0"]["path"] == tmp_path / "video_0_first.mp4"
+    assert parts["video_1"]["path"] == tmp_path / "video_1_second.mp4"
+    assert parts["video_0"]["path"].read_bytes() == b"first-part"
+    assert parts["video_1"]["path"].read_bytes() == b"second-part"
+    assert "content" not in parts["video_0"]
+    assert "content" not in parts["video_1"]
+
+
+def test_validate_video_parts_uses_numeric_part_order(tmp_path):
+    first = tmp_path / "first.mp4"
+    second = tmp_path / "second.mp4"
+    first.write_bytes(b"first")
+    second.write_bytes(b"second")
+    parts = {
+        "video_1": {"filename": "second.mp4", "path": second},
+        "video_0": {"filename": "first.mp4", "path": first},
+    }
+
+    assert server._validate_video_parts(parts) == [first, second]
 
 
 def test_stream_multipart_boundary_spans_chunks(tmp_path):
@@ -233,15 +265,45 @@ def test_materialize_timestamps_labels_csv_from_json_escapes_notes(tmp_path):
     assert rows == [["8", "layup, and-one"], ["21", "three"]]
 
 
+def test_web_ui_manual_marker_supports_switching_video_parts():
+    """The shipped page keeps manual marking available beside auto-labeling.
+
+    Marks from a later selected video must carry that part's accumulated offset so
+    the existing manual upload route receives merged-timeline timestamps.
+    """
+    page = (Path(server.__file__).with_name("index.html")).read_text()
+
+    assert 'id="markShortBtn"' in page
+    assert 'id="labelerPartSelect"' in page
+    assert 'id="labelerPrevPart"' in page
+    assert 'id="labelerNextPart"' in page
+    assert 'manualPartOffsets[part] + localT' in page
+    assert "MANUAL_MARK_EARLY_SECONDS = 0.2" in page
+    assert 'fd.append("manual_tags", "1")' in page
+    assert 'id="reelOrder"' in page
+    assert '"/api/reel-order"' in page
+    assert "function syncMarksSidebarHeight()" in page
+    assert 'max-height: 420px; overflow-y: auto' in page
+
+
 def test_reset_workdir_clears_prior_state(tmp_path):
     wd = tmp_path / "wd"
     (wd / "review").mkdir(parents=True)
     (wd / "review" / "clip_001.mp4").write_bytes(b"x")
+    (wd / "unavailable").mkdir()
+    (wd / "unavailable" / "clip_002.mp4").write_bytes(b"x")
     (wd / "candidates.json").write_text("{}")
+    (wd / "player_annotations.json").write_text("{}")
+    (wd / pipeline.REEL_ORDER_FILENAME).write_text('{"indices":[1]}')
+    (wd / manual_benchmarks.REPORT_FILENAME).write_text("{}")
     (wd / "reel.mp4").write_bytes(b"x")
     server._reset_workdir(wd)
     assert not (wd / "review").exists()
+    assert not (wd / "unavailable").exists()
     assert not (wd / "candidates.json").exists()
+    assert not (wd / "player_annotations.json").exists()
+    assert not (wd / pipeline.REEL_ORDER_FILENAME).exists()
+    assert not (wd / manual_benchmarks.REPORT_FILENAME).exists()
     assert not (wd / "reel.mp4").exists()
     assert wd.exists()  # the workdir itself is kept
 
@@ -252,7 +314,7 @@ def test_snapshot_reflects_clips_and_ranking(tmp_path):
     (wd / "review" / "clip_001_t8.0.mp4").write_bytes(b"x")
     (wd / "review" / "clip_002_t21.0.mp4").write_bytes(b"x")
     (wd / "ranking.json").write_text(json.dumps({
-        "version": 1, "player": "p01", "color": "blue",
+        "version": 1, "player": "c01", "color": "blue",
         "events": [{"index": 1, "t": 8.0, "score": 0.4, "verdict": "likely"}],
     }))
     snap = server.AppState(workdir=wd).snapshot()
@@ -261,6 +323,64 @@ def test_snapshot_reflects_clips_and_ranking(tmp_path):
     assert first["verdict"] == "likely" and first["src"].endswith("clip_001_t8.0.mp4")
     assert "verdict" not in next(c for c in snap["clips"] if c["index"] == 2)
     assert snap["reel"] is None
+
+
+def test_snapshot_reflects_unavailable_and_scorer_provenance(tmp_path):
+    wd = tmp_path / "wd"
+    (wd / "confirmed").mkdir(parents=True)
+    (wd / "unavailable").mkdir()
+    (wd / "confirmed" / "clip_001_t8.0.mp4").write_bytes(b"x")
+    (wd / "unavailable" / "clip_002_t21.0.mp4").write_bytes(b"x")
+    from hoopclips import pipeline
+
+    pipeline.save_clip_shooters(wd, {1: "p03"})
+    snap = server.AppState(workdir=wd).snapshot()
+
+    assert snap["confirmed"][0]["scorer"] == {
+        "player": "p03", "label": "Player 3", "source": "human",
+    }
+    assert snap["confirmed"][0]["target_presence"] is None
+    assert snap["confirmed"][0]["target_highlight"] is None
+    assert snap["confirmed"][0]["spotlight"] is None
+    assert snap["unavailable"][0]["index"] == 2
+    assert snap["unavailable"][0]["src"].startswith("/media/unavailable/")
+
+
+def test_snapshot_exposes_player_presence_without_changing_scorer(tmp_path):
+    wd = tmp_path / "wd"
+    (wd / "review").mkdir(parents=True)
+    (wd / "review" / "clip_001_t91.1.mp4").write_bytes(b"x")
+    from hoopclips import annotations
+
+    annotations.update_target_presence(wd, "p01", present_indices={1})
+    snap = server.AppState(workdir=wd).snapshot()
+
+    assert snap["clips"][0]["target_presence"] == {
+        "player": "p01",
+        "label": "Player 1",
+        "present": True,
+        "source": "assisted",
+    }
+    assert snap["clips"][0]["scorer"]["player"] == "p00"
+
+
+def test_snapshot_does_not_attach_a_shifted_player_match_to_the_wrong_event(tmp_path):
+    wd = tmp_path / "wd"
+    (wd / "review").mkdir(parents=True)
+    (wd / "review" / "clip_001_t45.0.mp4").write_bytes(b"clip")
+    (wd / "player_matches.json").write_text(json.dumps({
+        "clips": [{
+            "index": 1,
+            "event_time": 90.0,
+            "verdict": "confident",
+            "margin": 0.5,
+            "tagged": "player_matches/tagged/clip_001_player1.jpg",
+        }]
+    }))
+
+    snap = server.AppState(workdir=wd).snapshot()
+
+    assert "player_match" not in snap["clips"][0]
 
 
 # ---------------------------------------------------------------------------
@@ -309,13 +429,145 @@ def test_serves_index_page(live_server):
     resp = client.get("/")
     assert resp.status == 200
     html = resp.read().decode()
-    assert "hoopclips" in html and "Drop a video file here" in html
+    assert "hoopclips" in html and "Drop one or more video files here" in html
+    assert 'accept="video/*" multiple' in html
+    assert '`video_${index}`' in html
+    assert "N not available" in html
+    assert "0 Primary · 1–5 override" in html
+    assert 'id="assemblePlayer"' in html
+    assert 'value="all">All confirmed clips' in html
+    assert 'id="appVersion"' in html
+    assert "target_highlight" in html and "Player 1" in html
+    assert 'id="includeAttempts"' in html
+    assert 'id="targetSelector"' in html
+    assert '"/api/target-highlight"' in html
+    assert "Motion/color hints" not in html
+    assert "const MIN_AUTO_RIM_WIDTH_RATIO = 0.05" in html
+    assert "const AUTO_HOOP_ASPECT = 2.0" in html
+    assert "vh * 10.0" not in html
+    assert 'id="rimBoxAlt"' in html
+    assert 'id="secondHoopBtn"' in html
+    assert "autoDetectRimBoxes" in html
+    assert 'fd.append(altField' in html
 
 
 def test_state_empty_before_upload(live_server):
     client, _ = live_server
     snap = json.loads(client.get("/api/state").read())
-    assert snap["clips"] == [] and snap["roster"] is None and snap["reel"] is None
+    assert snap["version"] == server.__version__
+    assert snap["clips"] == [] and snap["unavailable"] == []
+    assert "roster" not in snap and snap["reel"] is None
+    assert snap["primary_player"] == {"id": "p00", "name": "Primary player"}
+
+
+def test_http_review_exports_only_explicit_decisions(live_server, game_video, tmp_path, monkeypatch):
+    from hoopclips.events import CandidateEvent, save_events
+    client, httpd = live_server
+    wd = httpd.state.workdir
+    root = tmp_path / "training"
+    monkeypatch.setenv("HOOPCLIPS_DATASET", str(root))
+    save_events([CandidateEvent(t, source="rim", verification_status="uncertain")
+                 for t in (3, 6, 9)], wd / "candidates.json")
+    pipeline.cut(game_video, wd, pre=1, post=1)
+    client.post_json("/api/confirm", {"keep": "1"}).read()
+    def labels():
+        return [(r["event_index"], r["label"]) for r in
+                map(json.loads, (root / "manifest.jsonl").read_text().splitlines())]
+    assert labels() == [(1, "make")]
+    snap = json.loads(client.post_json("/api/confirm", {"deny": "2"}).read())
+    assert labels() == [(1, "make"), (2, "non_make")]
+    assert next(c for c in snap["clips"] if c["index"] == 2)["review_decision"] == "deny"
+    assert next(c for c in snap["clips"] if c["index"] == 3)["review_decision"] is None
+    client.post_json("/api/confirm", {"unavailable": "2"}).read()
+    assert labels() == [(1, "make")]
+
+
+def test_make_server_restores_existing_merged_video_state(tmp_path):
+    wd = tmp_path / "wd"
+    review = wd / "review"
+    review.mkdir(parents=True)
+    (review / "clip_001_t8.0.mp4").write_bytes(b"clip")
+    merged = wd / "merged.mp4"
+    merged.write_bytes(b"video")
+
+    httpd = server.make_server(wd, "127.0.0.1", 0)
+    try:
+        assert httpd.state.video == merged
+        snapshot = httpd.state.snapshot()
+        assert snapshot["video"] == "merged.mp4"
+        assert [clip["index"] for clip in snapshot["clips"]] == [1]
+    finally:
+        httpd.server_close()
+
+
+def test_primary_player_name_is_configured_once_per_workdir(live_server):
+    client, _ = live_server
+
+    snap = json.loads(client.post_json("/api/primary-player", {"name": "Ava"}).read())
+
+    assert snap["primary_player"] == {"id": "p00", "name": "Ava"}
+    assert snap["clips"] == []
+
+
+def test_reel_order_persists_confirmed_queue_and_invalidates_old_reel(live_server):
+    client, httpd = live_server
+    confirmed = httpd.state.workdir / "confirmed"
+    confirmed.mkdir(parents=True)
+    (confirmed / "clip_001_t8.0.mp4").write_bytes(b"one")
+    (confirmed / "clip_002_t21.0.mp4").write_bytes(b"two")
+    (httpd.state.workdir / "reel.mp4").write_bytes(b"stale reel")
+
+    snap = json.loads(client.post_json(
+        "/api/reel-order", {"indices": [2, 1]}
+    ).read())
+
+    assert [clip["index"] for clip in snap["confirmed"]] == [2, 1]
+    assert snap["reel"] is None
+    assert json.loads((httpd.state.workdir / pipeline.REEL_ORDER_FILENAME).read_text()) == {
+        "version": 1, "indices": [2, 1],
+    }
+
+
+def test_reel_order_rejects_incomplete_or_duplicate_queue(live_server):
+    client, httpd = live_server
+    confirmed = httpd.state.workdir / "confirmed"
+    confirmed.mkdir(parents=True)
+    (confirmed / "clip_001_t8.0.mp4").write_bytes(b"one")
+    (confirmed / "clip_002_t21.0.mp4").write_bytes(b"two")
+
+    with pytest.raises(urllib.error.HTTPError) as excinfo:
+        client.post_json("/api/reel-order", {"indices": [1, 1]})
+
+    assert excinfo.value.code == HTTPStatus.BAD_REQUEST
+
+
+def test_target_highlight_records_assist_independently_from_scorer(live_server):
+    client, httpd = live_server
+    review = httpd.state.workdir / "review"
+    review.mkdir(parents=True)
+    (review / "clip_001_t45.0.mp4").write_bytes(b"clip")
+
+    snap = json.loads(client.post_json(
+        "/api/target-highlight",
+        {"player": "p01", "shots": [], "assists": [1], "none": []},
+    ).read())
+
+    assert snap["clips"][0]["target_highlight"] == {
+        "player": "p01", "label": "Player 1", "role": "assist", "source": "human",
+    }
+    assert snap["clips"][0]["scorer"] == {
+        "player": "p00", "label": "Primary player", "source": "default",
+    }
+
+
+def test_target_highlight_rejects_unknown_clip(live_server):
+    client, _ = live_server
+    with pytest.raises(urllib.error.HTTPError) as excinfo:
+        client.post_json(
+            "/api/target-highlight",
+            {"player": "p01", "shots": [99], "assists": [], "none": []},
+        )
+    assert excinfo.value.code == HTTPStatus.BAD_REQUEST
 
 
 def test_upload_requires_timestamps(live_server):
@@ -328,6 +580,115 @@ def test_upload_requires_timestamps(live_server):
     assert "timestamps" in detail["error"]
 
 
+def test_manual_marker_upload_is_saved_as_a_detector_benchmark(live_server, players_video):
+    client, httpd = live_server
+    body, content_type = _multipart([
+        ("timestamps", None, b"00:05,make\n"),
+        ("manual_tags", None, b"1"),
+        ("video", "marked_game.mp4", Path(players_video).read_bytes()),
+    ])
+
+    _run_and_wait(client, "/api/upload", body, content_type)
+
+    benchmark = json.loads(
+        (httpd.state.workdir / manual_benchmarks.FILENAME).read_text()
+    )
+    assert benchmark["benchmarks"][0]["events"] == [{"t": 5.0, "note": "make"}]
+
+
+def test_auto_rim_fragment_expands_right_and_up_to_cover_whole_hoop():
+    assert server._normalize_auto_rim_spec(
+        "1147,305,65,50", (1920, 1080)
+    ) == (1147, 305, 96, 50)
+
+
+def test_auto_rim_normalization_uses_reviewed_whole_hoop_aspect():
+    assert server._normalize_auto_rim_spec(
+        "1143,290,165,60", (1920, 1080)
+    ) == (1143, 267, 165, 83)
+
+
+def test_canonical_auto_hoop_box_remains_compact_and_unchanged():
+    assert server._normalize_auto_rim_spec(
+        "510,285,96,48", (1920, 1080)
+    ) == (510, 285, 96, 48)
+
+
+def test_explicitly_adjusted_hoop_box_is_preserved_exactly(tmp_path, monkeypatch):
+    video = tmp_path / "game.mp4"
+    monkeypatch.setattr(server.ffmpeg, "probe_dimensions", lambda _video: (1920, 1080))
+    parts = {
+        "rim": {"content": b"510,285,180,80"},
+        "auto_rim": {"content": b"0"},
+    }
+
+    assert server._rim_specs_for_videos(parts, [video]) == ["510,285,180,80"]
+
+
+def test_rim_specs_for_videos_preserves_each_parts_box(tmp_path, monkeypatch):
+    videos = [tmp_path / "one.mp4", tmp_path / "two.mp4"]
+    monkeypatch.setattr(server.ffmpeg, "probe_dimensions", lambda _video: (320, 240))
+    parts = {
+        "rim_0": {"content": b"10,20,30,40"},
+        "auto_rim_0": {"content": b"0"},
+        "rim_1": {"content": b"100,50,60,40"},
+        "auto_rim_1": {"content": b"0"},
+    }
+
+    assert server._rim_specs_for_videos(parts, videos) == [
+        "10,20,30,40", "100,50,60,40",
+    ]
+
+
+def test_rim_spec_groups_include_optional_second_hoop(tmp_path, monkeypatch):
+    video = tmp_path / "game.mp4"
+    monkeypatch.setattr(server.ffmpeg, "probe_dimensions", lambda _video: (1920, 1080))
+    parts = {
+        "rim": {"content": b"506,280,96,48"},
+        "auto_rim": {"content": b"0"},
+        "rim_alt": {"content": b"1080,275,180,80"},
+        "auto_rim_alt": {"content": b"0"},
+    }
+
+    assert server._rim_spec_groups_for_videos(parts, [video]) == [[
+        "506,280,96,48", "1080,275,180,80",
+    ]]
+
+
+def test_player1_matcher_suggests_but_does_not_assign_an_action(tmp_path, monkeypatch):
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    (profile / "profile.json").write_text("{}")
+    video = tmp_path / "game.mp4"
+    video.write_bytes(b"video")
+    state = server.AppState(workdir=tmp_path / "out", player_profile=profile)
+    state.workdir.mkdir()
+    monkeypatch.setattr(
+        server.player_identity,
+        "load_profile",
+        lambda _profile: {"automatic_eligible": True},
+    )
+    monkeypatch.setattr(
+        server.pipeline,
+        "match_primary_player",
+        lambda *_args, **_kwargs: {
+            "clips": [
+                {"index": 1, "verdict": "confident"},
+                {"index": 2, "verdict": "needs_review"},
+            ]
+        },
+    )
+    log: list[str] = []
+
+    count = server._auto_tag_player1(state, video, log)
+
+    assert count == 1
+    annotations_state = server.annotations.load_state(state.workdir)
+    assert annotations_state["target_presence"] == {}
+    assert annotations_state["target_highlights"] == {}
+    assert any("suggested 1 appearance" in line for line in log)
+
+
 def test_autolabel_runs_rim_detector(live_server, rim_make_video, rim_fixture_spec):
     """The rim detector finds the two through-the-rim drops in the fixture, with no
     timestamps supplied — just the rim box."""
@@ -338,6 +699,28 @@ def test_autolabel_runs_rim_detector(live_server, rim_make_video, rim_fixture_sp
     ])
     snap = _run_and_wait(client, "/api/autolabel", body, content_type)
     assert len(snap["clips"]) == 2
+
+
+def test_autolabel_accumulates_each_video_using_its_own_rim_box(
+    live_server, rim_make_video, rim_fixture_spec
+):
+    client, _ = live_server
+    video_bytes = Path(rim_make_video).read_bytes()
+    body, content_type = _multipart([
+        ("rim_0", None, rim_fixture_spec.encode()),
+        ("auto_rim_0", None, b"0"),
+        ("rim_1", None, rim_fixture_spec.encode()),
+        ("auto_rim_1", None, b"0"),
+        ("video_0", "first.mp4", video_bytes),
+        ("video_1", "second.mp4", video_bytes),
+    ])
+
+    snap = _run_and_wait(client, "/api/autolabel", body, content_type)
+
+    assert snap["video"] == "merged.mp4"
+    assert len(snap["clips"]) == 4
+    assert any("part 1/2: detected 2" in line for line in snap["log"])
+    assert any("part 2/2: detected 2" in line for line in snap["log"])
 
 
 def test_autolabel_requires_rim_box(live_server, rim_make_video):
@@ -377,7 +760,7 @@ def test_autolabel_rejects_box_outside_frame(live_server, rim_make_video):
 
 
 def test_full_flow_upload_confirm_assemble(live_server, players_video):
-    """The whole UX path against a real synthetic video: upload + detect/cut/players,
+    """The whole UX path against a real synthetic video: upload + detect/cut,
     confirm one clip, assemble the reel, and confirm the served media stream + ranges."""
     client, _ = live_server
     video_bytes = Path(players_video).read_bytes()
@@ -390,14 +773,8 @@ def test_full_flow_upload_confirm_assemble(live_server, players_video):
 
     assert snap["video"] == "players.mp4"
     assert len(snap["clips"]) == 2
-    assert snap["roster"] and snap["roster"]["players"], "expected a moving-color roster"
+    assert "roster" not in snap
     assert any("detected 2 candidate" in line for line in snap["log"])
-
-    # a roster thumbnail must actually be served as a PNG
-    thumb = snap["roster"]["players"][0]["thumbnails"][0]
-    png = client.get("/media/" + thumb)
-    assert png.status == 200
-    assert png.read(8) == b"\x89PNG\r\n\x1a\n"
 
     # a clip must be served, and a Range request must yield 206 Partial Content
     clip_src = snap["clips"][0]["src"]
@@ -408,10 +785,17 @@ def test_full_flow_upload_confirm_assemble(live_server, players_video):
     assert partial.headers["Content-Range"].startswith("bytes 0-99/")
     assert len(partial.read()) == 100
 
-    # confirm clip #1 → it moves to confirmed, assemble becomes available
-    snap = json.loads(client.post_json("/api/confirm", {"keep": "1"}).read())
+    # Confirm clip #1 with the implicit player-1 default. Mark #2 unavailable so it is
+    # neither assembled nor mislabeled as a negative training example.
+    snap = json.loads(client.post_json(
+        "/api/confirm", {"keep": "1", "unavailable": "2"}
+    ).read())
     assert len(snap["confirmed"]) == 1 and snap["confirmed"][0]["index"] == 1
-    assert len(snap["clips"]) == 1  # the other stays under review
+    assert snap["confirmed"][0]["scorer"] == {
+        "player": "p00", "label": "Primary player", "source": "default",
+    }
+    assert snap["clips"] == []
+    assert len(snap["unavailable"]) == 1 and snap["unavailable"][0]["index"] == 2
 
     # assemble the reel (async) and confirm it streams
     body, content_type = _multipart([])  # assemble takes no upload — empty multipart body
@@ -419,6 +803,27 @@ def test_full_flow_upload_confirm_assemble(live_server, players_video):
     assert snap["reel"] == "/reel"
     reel = client.get("/reel")
     assert reel.status == 200 and len(reel.read()) > 0
+
+
+def test_upload_combines_multiple_videos_into_one_accumulated_timeline(
+    live_server, players_video
+):
+    client, _ = live_server
+    video_path = Path(players_video)
+    video_bytes = video_path.read_bytes()
+    second_event = ffmpeg.probe_duration(video_path) + 5
+    body, content_type = _multipart([
+        ("timestamps", None, f"5, first part\n{second_event}, second part\n".encode()),
+        ("video_0", "part1.mp4", video_bytes),
+        ("video_1", "part2.mp4", video_bytes),
+    ])
+
+    snap = _run_and_wait(client, "/api/upload", body, content_type)
+
+    assert snap["video"] == "merged.mp4"
+    assert len(snap["clips"]) == 2
+    assert any("merging 2 parts" in line for line in snap["log"])
+    assert any("detected 2 candidate" in line for line in snap["log"])
 
 
 def test_progress_reports_phases(live_server, players_video):

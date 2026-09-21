@@ -1,10 +1,9 @@
-Feature: Identify players and pick whose highlights to produce
-  Automatic player attribution is unsolved (research finding) — so the machine does
-  what it can do reliably: spot the distinct moving clothing colors, show the human a
-  roster with thumbnail evidence, let them pick one, and rank candidate events by that
-  player's presence. The human confirm step remains the precision filter.
+Feature: Inspect motion/color hints and pick one to order review
+  Coarse moving-color regions are presence hints, not identities. The machine shows
+  thumbnail evidence, lets the human pick a cXX hint, and ranks candidate events by that
+  color's motion. Scorer attribution and spotlight identity remain separate.
 
-  Scenario: Scanning finds the distinct moving players
+  Scenario: Scanning finds distinct moving-color hints
     Given a synthetic players video with a red player and a blue player
     When I run players scan
     Then the players command succeeds

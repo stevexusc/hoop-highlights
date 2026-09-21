@@ -13,7 +13,7 @@ import pytest
 
 from hoopclips import ffmpeg, pipeline
 from hoopclips.detectors.rim import RimDetector
-from hoopclips.events import CandidateEvent, save_events
+from hoopclips.events import CandidateEvent, load_events, save_events
 
 
 def _assert_progress(calls: list[tuple[str, float]], phase: str) -> None:
@@ -74,6 +74,26 @@ def test_assemble_without_cb_does_not_error(game_video, tmp_path):
     assert out.exists()
 
 
+def test_assemble_uses_saved_reel_order(game_video, tmp_path, monkeypatch):
+    _confirm_two_clips(game_video, tmp_path)
+    pipeline.save_reel_order(tmp_path, [2, 1])
+    seen: list[str] = []
+
+    monkeypatch.setattr(ffmpeg, "probe_duration", lambda _clip: 1.0)
+
+    def fake_concat(clips, out, progress_cb=None):
+        seen.extend(clip.name for clip in clips)
+        out.write_bytes(b"ordered reel")
+        if progress_cb:
+            progress_cb(2_000_000)
+
+    monkeypatch.setattr(ffmpeg, "concat_clips", fake_concat)
+
+    pipeline.assemble(tmp_path, tmp_path / "reel.mp4")
+
+    assert seen == ["clip_002_t5.0.mp4", "clip_001_t2.0.mp4"]
+
+
 # --- rim scan_timeline / detect ------------------------------------------------
 
 def test_rim_scan_timeline_reports_progress(rim_make_video, rim_fixture_spec, tmp_path):
@@ -97,7 +117,82 @@ def test_rim_detect_reports_scan_progress(rim_make_video, rim_fixture_spec):
         rim_make_video, rim=rim_fixture_spec, verify=False,
         progress_cb=lambda p, f: calls.append((p, f)),
     )
-    _assert_progress(calls, "scan")
+    _assert_progress([c for c in calls if c[0] == "scan"], "scan")
+    _assert_progress([c for c in calls if c[0] == "verify"], "verify")
+
+
+def test_detect_video_parts_offsets_events_and_uses_each_parts_options(
+    tmp_path, monkeypatch
+):
+    videos = [tmp_path / "one.mp4", tmp_path / "two.mp4"]
+    for video in videos:
+        video.write_bytes(video.name.encode())
+    merged = tmp_path / "merged.mp4"
+    merged.write_bytes(b"merged")
+    seen: list[tuple[str, str, str]] = []
+
+    class Detector:
+        def detect(self, video, **options):
+            seen.append((video.name, options["rim"], str(options["cache_dir"])))
+            options["progress_cb"]("scan", 1.0)
+            return [CandidateEvent(t=2.0, source="rim")]
+
+    monkeypatch.setattr(pipeline, "get_detector", lambda _name: Detector())
+    monkeypatch.setattr(pipeline.ffmpeg, "probe_duration", lambda _video: 10.0)
+    progress: list[tuple[str, float]] = []
+
+    events = pipeline.detect_video_parts(
+        videos,
+        "rim",
+        tmp_path,
+        options_by_part=[{"rim": "1,2,3,4"}, {"rim": "5,6,7,8"}],
+        output_video=merged,
+        progress_cb=lambda phase, fraction: progress.append((phase, fraction)),
+        verify=False,
+    )
+
+    assert [event.t for event in events] == [2.0, 12.0]
+    assert [row[:2] for row in seen] == [
+        ("one.mp4", "1,2,3,4"),
+        ("two.mp4", "5,6,7,8"),
+    ]
+    assert seen[0][2] != seen[1][2]
+    assert ("scan", 0.5) in progress and ("scan", 1.0) in progress
+    assert [event.t for event in load_events(tmp_path / "candidates.json")] == [2.0, 12.0]
+    manifest = json.loads((tmp_path / "source_parts.json").read_text())
+    assert manifest["parts"] == [
+        {"index": 0, "name": "one.mp4", "offset": 0.0, "duration": 10.0,
+         "rim": "1,2,3,4", "rims": ["1,2,3,4"]},
+        {"index": 1, "name": "two.mp4", "offset": 10.0, "duration": 10.0,
+         "rim": "5,6,7,8", "rims": ["5,6,7,8"]},
+    ]
+
+
+def test_detect_video_parts_scans_both_hoops_and_deduplicates(tmp_path, monkeypatch):
+    video = tmp_path / "game.mp4"
+    merged = tmp_path / "merged.mp4"
+    video.write_bytes(b"video")
+    merged.write_bytes(b"merged")
+
+    class Detector:
+        def detect(self, _video, **options):
+            if options["rim"] == "left":
+                return [CandidateEvent(t=5.0, confidence=0.7, source="rim")]
+            return [
+                CandidateEvent(t=5.2, confidence=0.9, source="rim"),
+                CandidateEvent(t=20.0, confidence=0.8, source="rim"),
+            ]
+
+    monkeypatch.setattr(pipeline, "get_detector", lambda _name: Detector())
+    monkeypatch.setattr(pipeline.ffmpeg, "probe_duration", lambda _video: 30.0)
+
+    events = pipeline.detect_video_parts(
+        [video], "rim", tmp_path,
+        options_by_part=[{"rims": ["left", "right"]}],
+        output_video=merged,
+    )
+
+    assert [(event.t, event.confidence) for event in events] == [(5.2, 0.9), (20.0, 0.8)]
 
 
 def test_rim_scan_timeline_without_cb_does_not_error(rim_make_video, rim_fixture_spec):
