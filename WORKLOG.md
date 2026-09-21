@@ -641,3 +641,16 @@ plus lead-in/bounds validation tests. Final full suite: **335 passed in 92.74s**
 The full methodology, metrics, tradeoffs and next steps are recorded in
 `benchmarks/EDIT_CLIPPING_20260921.md`. Private videos, trim data, caches, predictions
 and pilot exports remain ignored. Commit this pass separately from `4451a2f`; no push.
+
+### 2026-09-21 — Confirmed training scope: exclude fast-forward context
+
+User explicitly excluded fast-forward edits 8 and 10 from training samples. Their
+existing `use_for_boundary_training: false` flags already exclude them from the
+scorer; recorded the user's decision in the private dataset and workflow docs.
+Retained both rows for provenance only, not as negatives or missing target clips.
+The active set remains 13 normal-speed edits; the earlier 99.07% selected-time
+coverage is the relevant development metric, not the all-15 diagnostic coverage.
+Added a regression proving that predicting only retimed context earns no target
+coverage and that excluded rows remain unlabelled for made/missed classification.
+Validation: 31 focused tests passed; real-dataset scoring confirms exactly edits
+8/10 excluded, 13 active targets and unchanged 99.0656% selected-time coverage.

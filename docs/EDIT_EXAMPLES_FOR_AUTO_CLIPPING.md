@@ -20,6 +20,12 @@ default boundary-training/evaluation targets. They are not necessarily 13 shots:
 adjacent edits may describe a single play. Retimed segments are NOT negative labels.
 The human edit selects content; source mappings were mechanically recovered.
 
+On 2026-09-21 the user explicitly confirmed that fast-forward edits 8 and 10 are
+out of scope for training. The existing exclusion is therefore intentional, not a
+temporary annotation gap: use the 13 normal-speed edits as training/evaluation
+targets, retain the other two rows only for provenance, and do not treat their
+coverage gaps as detector failures or as negative labels.
+
 ## Use and safeguards
 
 ```sh

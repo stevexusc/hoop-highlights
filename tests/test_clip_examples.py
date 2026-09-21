@@ -53,6 +53,18 @@ def test_long_clip_is_not_perfect_boundary_match(recovery):
     assert result['made_basket_recall'] is None
 
 
+def test_fast_forward_context_is_not_a_training_or_evaluation_target(recovery):
+    data=import_edit(recovery,game_id='game-one')
+    context=data['examples'][1]
+    assert context['use_for_boundary_training'] is False
+    result=score(data,predictions(data,[(context['start_s'],context['end_s'])]))
+    assert result['target_edit_count']==2
+    assert result['retimed_context_count']==1
+    assert result['selected_time_coverage']==0
+    assert context['id'] not in {e['id'] for e in result['edits']}
+    assert context['made_basket'] is None  # excluded is not a negative label
+
+
 @pytest.mark.parametrize('field,value',[('source_start_s',float('nan')),('speed',0),('timeline_start_s',99),('source_end_s',1)])
 def test_bad_recovery_rejected(recovery,field,value):
     raw=json.loads(recovery.read_text());raw['clips'][0][field]=value
