@@ -300,6 +300,11 @@ documented extension points — see `docs/ARCHITECTURE.md`.
 
 ## Development
 
+Human-edited reels can supply source-local clipping examples without inventing
+made-basket labels. See [Edit examples for automatic clipping](docs/EDIT_EXAMPLES_FOR_AUTO_CLIPPING.md)
+for importing recovered edits, evaluating proposed clip ranges, and keeping whole
+games together in development/test splits. Private examples live under `dataset/`.
+
 ```bash
 source .venv/bin/activate
 pytest                     # BDD suite — features/ holds the .feature specs

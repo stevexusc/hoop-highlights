@@ -579,3 +579,65 @@ coverage includes real HTTP/media export, JavaScript submission, Deny-only CLI, 
 decisions, recuts, corrections, and preservation of other games' dataset rows. The user
 authorized committing the integrated source/tests/docs on a new `shot-accuracy` branch;
 private footage, generated media, and unrelated scratch outputs remain local.
+
+### 2026-09-21 — Human edit examples for automatic clipping
+
+Imported the recovered September 20 My Movie edit into git-ignored
+`dataset/clip_examples/2026-09-20-my-movie/examples.json`: four original source
+files, 15 human-selected source-local intervals, 13 normal-speed boundary examples
+and two 20× context segments. Original source/video/library data was not modified.
+Kept basket result, exact basket time, player and action unknown; unselected footage
+is not negative. All examples share a single development/game split to avoid leakage.
+
+Added `hoopclips.clip_examples` import/evaluation commands and
+`tools/verify_clip_examples.py`. Scoring reports selected-time coverage, interval IoU
+and viewing burden without claiming precision or made-basket recall. Real local
+validation checked source sizes/durations and every interval; normal-speed targets
+cover 77.911167 source seconds. Reference-self-match and empty-prediction checks
+passed and are explicitly labelled software checks, not detector performance.
+
+Ten new tests cover source/timeline mapping, weak-label safety, retiming exclusion,
+duplicate coverage, long-clip penalties, invalid values and game/timebase/source
+mismatches. Full suite: **315 passed in 91.85s**. Workflow and next development steps
+are in `docs/EDIT_EXAMPLES_FOR_AUTO_CLIPPING.md`; no model training or detector
+improvement is claimed yet. No commit, push or private-data publication performed.
+
+### 2026-09-21 — First independent edit-clipping improvement pass
+
+User requested improvements, logging and local commits. Preserved the previously
+approved integrated source/test/docs stage in commit `4451a2f` on `shot-accuracy`;
+no push. Running independent whole-source proposal detection on all four September
+20 files, using primary-court hoop geometry inspected at source frame zero. Reference
+edit times do not enter discovery. Local VLM and trajectory refinement are disabled
+for this proposal-stage baseline; do not describe its output as verified baskets.
+Private run directory: `dataset/clip_examples/2026-09-20-my-movie/auto-v1/proposals`.
+
+First two sources produced 42 and 68 proposals, with candidates near the first three
+edited intervals. The first selected interval begins roughly 2.7 seconds earlier
+than the default candidate window, so event discovery and clip boundary quality
+must be evaluated separately. Full-source scan is still in progress.
+
+Added an opt-in source-local clip planner that merges overlapping/touching windows
+only within a 20-second cap. It retains original candidate indices and statuses,
+never bridges gaps or mixes source files, and leaves the one-event-per-review-clip
+pipeline unchanged. This targets repeated viewing, not shot/player classification.
+Initial 14 planner tests plus 10 edit-example tests passed.
+
+Completed scan in 338.49s: 334 proposals, 91.33% selected-time coverage, 9/13 normal
+edits >=90% covered, 44.42 review minutes. Bounded overlap merging yields 217 clips
+and 39.10 minutes with exactly the same coverage (319 seconds less repeated viewing).
+The four under-covered edits all lack leading context. An opt-in 2-second extra
+lead-in plus merging yields 210 clips, 99.07% selected-time coverage and 13/13 edits
+>=90% covered, at 47.67 minutes. Best per-edit IoU drops from .628 to .465: these are
+longer context-rich clips, NOT improved boundary precision or player-specific filtering.
+One/three-second alternatives were also measured on this same development game;
+no production padding default was changed and no held-out result is claimed.
+
+Rendered the first three independent proposals through the actual new FFmpeg CLI
+as an 18.4s pilot; source labels did not select them. Verified H.264/AAC, 1080p59.94,
+18.401717s video/18.400000s audio, full decode without errors, and inspected a frame
+strip. Added a real-media CLI regression for merged duration and overwrite refusal,
+plus lead-in/bounds validation tests. Final full suite: **335 passed in 92.74s**.
+The full methodology, metrics, tradeoffs and next steps are recorded in
+`benchmarks/EDIT_CLIPPING_20260921.md`. Private videos, trim data, caches, predictions
+and pilot exports remain ignored. Commit this pass separately from `4451a2f`; no push.
