@@ -127,3 +127,42 @@ before merging. This needs no reference times at inference. It preserves tails b
 can increase viewing time and reduce boundary IoU; it is not a new production default.
 The duration cap governs merges, not truncation of existing input clips.
 Measured results and limitations: [first improvement pass](../benchmarks/EDIT_CLIPPING_20260921.md).
+
+## Semantic review and safe filter experiments
+
+Install the optional local review dependency with `.venv/bin/python -m pip install '.[review]'`.
+Create timestamped sheets without changing the human edit labels:
+
+```sh
+PYTHONPATH=src .venv/bin/python tools/prepare_edit_review.py \
+  --examples dataset/clip_examples/2026-09-20-my-movie/examples.json \
+  --out dataset/clip_examples/2026-09-20-my-movie/semantic-review-v2
+```
+
+Only normal-speed enabled examples are included. Times label requested source seeks;
+they are approximate review aids, not exact decoded-frame PTS or basket instants.
+The initial 0.5-second sampling is for action triage. Review denser rim crops before
+confirming a crossing. Keep multiple attempts/rebounds as separate events within a
+selection. An edit boundary is not necessarily an event boundary.
+
+AI visual observations are private proposals in `semantic-review-v1/observations.json`;
+generated `annotations.json` remains an unfilled scaffold. Neither is read by training
+or detection. Human-selected intervals remain unchanged. Do not copy inferred jersey
+descriptions into the trusted `CandidateEvent.player` field. Human confirmation and
+per-attempt timing are still required for semantic ground truth.
+
+To audit the existing trajectory filter on frozen full-source proposals:
+
+```sh
+PYTHONPATH=src .venv/bin/python tools/evaluate_candidate_filter.py \
+  --examples dataset/clip_examples/2026-09-20-my-movie/examples.json \
+  --events dataset/clip_examples/2026-09-20-my-movie/auto-v1/proposals/events.json \
+  --calibration dataset/clip_examples/2026-09-20-my-movie/auto-v1/calibration.json \
+  --source-id 8743598462c7300bf25cc1ae \
+  --out dataset/clip_examples/2026-09-20-my-movie/trajectory-pilot-v2
+```
+
+Omit `--source-id` for all sources. The tool preserves uncertain events, saves diagnostics,
+and compares all-event versus verified-only plans using the same 2-second lead-in and
+20-second merge cap. Reference intervals are consulted only for scoring. Existing output
+directories are refused. This is an offline experiment, not a production behavior change.

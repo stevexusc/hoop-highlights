@@ -654,3 +654,34 @@ Added a regression proving that predicting only retimed context earns no target
 coverage and that excluded rows remain unlabelled for made/missed classification.
 Validation: 31 focused tests passed; real-dataset scoring confirms exactly edits
 8/10 excluded, 13 active targets and unchanged 99.0656% selected-time coverage.
+
+### 2026-09-21 — Semantic-review proposals and failed strict-filter pilot
+
+Following the user's approval, generated and visually inspected timestamped original
+frame strips for all 13 normal-speed selections, sampled every 0.5 seconds. Excluded
+8/10 throughout. Added private AI-proposal observations with action, visible clothing/
+jersey descriptions and approximate source-time rim-review intervals. Edits 1/9/15
+appear to include multiple attempts or rebounds; do not force one basket per edit.
+Ten other selections have provisional likely-make observations, NOT confirmed labels.
+Target player remains unconfirmed; asked the user, did not infer authorization to
+assign #32 as the target. No human interval labels changed and no model was trained.
+
+Applied Steve's evidence/privacy guidance: semantic proposals are explicitly ineligible
+for training; media and labels remain ignored/private. Added optional Pillow review
+extra, timestamped review tool, and independent frozen-proposal trajectory audit.
+
+Actual whole-source 0087 pilot processed all 42 candidates with existing static geometry:
+3 algorithm-accepted crossings and 39 uncertain. Keeping all results then planning
+gives 26 clips, 358.280 review seconds and 95.478% selected-time coverage (2/2 edits
+>=90%). Verified-only yields 3 clips/30 seconds but **0% coverage, losing both edits**.
+Rejected enabling strict filtering. No production detector/filter defaults changed.
+Camera drift is a known risk, not an isolated proven cause of this failure. Full-game
+candidate reduction is still outstanding; no accuracy improvement is claimed here.
+
+Validation: 13 sheets/proposals checked against active edit IDs and interval bounds;
+actual original-media extraction exercised again after missing-frame safety change.
+Full suite: 344 passed in 92.58s. After final extra non-finite-speed cases and report
+provenance metadata: all 10 new review/audit tests passed. Tests prove uncertain
+retention, excluded retiming, no ground-truth promotion by the scaffold, overwrite
+refusal and unchanged output plans when reference target intervals change.
+Report: `benchmarks/SEMANTIC_REVIEW_20260921.md`. Commit code/tests/docs only; no push.

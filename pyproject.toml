@@ -8,6 +8,9 @@ dynamic = ["version"]
 description = "Basketball player highlight generator: detect candidate made baskets, human-confirm, assemble reel"
 requires-python = ">=3.10"
 
+[project.optional-dependencies]
+review = ["Pillow>=12.3,<13"]
+
 [project.scripts]
 hoopclips = "hoopclips.cli:main"
 
