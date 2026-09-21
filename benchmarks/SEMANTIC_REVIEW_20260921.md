@@ -8,7 +8,8 @@ training labels. No model was trained and no player identity was assigned.
 
 Ten selections appear to contain a single main shot; edits 1, 9 and 15 contain apparent
 multiple-attempt/rebound sequences requiring separate event labels. Several legible
-jerseys read black/red #32, but the user's target player remains unconfirmed. Approximate
+jerseys read black/red #32. The user subsequently confirmed this jersey as the reel target
+for September 20; individual event attributions remain unconfirmed. Approximate
 rim-review intervals and visual notes are in the ignored private dataset. Coarse sampled
 frames cannot establish exact basket instants; inferred makes remain `likely_make`.
 
@@ -36,7 +37,7 @@ isolate drift from ball tracking/occlusion failures. Retaining uncertain events 
 Production behavior remains unchanged. The 210-clip full-game plan has not been reduced
 to an accurate player-specific reel by this work.
 
-Next: confirm the target player; inspect dense per-attempt rim frames; test per-segment
+Next: use the confirmed black/red #32 target; inspect dense per-attempt rim frames; test per-segment
 or automatically tracked rim calibration across whole sources; re-run this audit and
 require selected-play retention before filtering. Evaluate another game before changing
 defaults. Never use the selected windows themselves as an inference-time filter.

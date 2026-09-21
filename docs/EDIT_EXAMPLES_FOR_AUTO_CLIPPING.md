@@ -130,6 +130,12 @@ Measured results and limitations: [first improvement pass](../benchmarks/EDIT_CL
 
 ## Semantic review and safe filter experiments
 
+For the September 20 game, the user confirmed **black/red jersey #32** as the reel
+target on September 21. This is a selection preference, not confirmation of the
+shooter in every example or a label for other games. Private metadata records the
+preference separately; per-event player attribution and shot outcomes still require
+review. Fast-forward edits 8/10 remain excluded.
+
 Install the optional local review dependency with `.venv/bin/python -m pip install '.[review]'`.
 Create timestamped sheets without changing the human edit labels:
 

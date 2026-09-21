@@ -685,3 +685,13 @@ provenance metadata: all 10 new review/audit tests passed. Tests prove uncertain
 retention, excluded retiming, no ground-truth promotion by the scaffold, overwrite
 refusal and unchanged output plans when reference target intervals change.
 Report: `benchmarks/SEMANTIC_REVIEW_20260921.md`. Commit code/tests/docs only; no push.
+
+### 2026-09-21 — User confirmed September 20 reel target
+
+User explicitly selected black/red jersey #32. Recorded this in private example
+scope and semantic-review metadata, and updated companion workflow/report docs.
+This confirms the reel preference only: no per-event player labels, make labels,
+training eligibility, or other-game profiles were changed. Fast-forward edits 8/10
+remain excluded. Validated both JSON files, matching target numbers, unconfirmed
+semantic labels and preserved exclusions; no detector behavior change. Local
+commit only, no push.
