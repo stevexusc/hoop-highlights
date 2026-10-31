@@ -296,6 +296,7 @@
       <button id="markShortBtn" class="secondary" disabled>Mark shots manually</button>
       <button id="secondHoopBtn" class="secondary" disabled>Add hoop 2</button>
       <label><input id="includeAttempts" type="checkbox"> Include missed attempts</label>
+      <label><input id="matchPlayers" type="checkbox"> Match player appearances (optional, slow)</label>
     </div>
     <div class="row">
       <button id="processBtn" disabled>Detect + cut clips</button>
@@ -353,7 +354,7 @@
       <div id="reviewState"></div>
       <div id="targetSelector"></div>
       <div id="playerSelector"></div>
-      <div id="reviewHint">S #15 made shot · A #15 assist · X not a #15 highlight · K keep · D deny · N not available · 0 Primary · 1–5 override scorer · ␣ replay · ← prev · → next · Esc exit</div>
+      <div id="reviewHint">S #15 made shot · A #15 assist · X not a #15 highlight · K keep · D deny · N not available · 0 Primary · 1–5 override scorer · ␣ replay · ← prev · → skip (no decision) · Esc exit</div>
     </div>
   </div>
 
@@ -1283,6 +1284,7 @@ function refreshProcessBtn() {
 // ---- async job progress (poll /api/progress) -----------------------------
 const PHASE_LABELS = {
   merge: "Combining videos…", scan: "Scanning rim…", detect: "Detecting…", cut: "Cutting clips…",
+  appearance: "Matching player appearances (optional)…",
   verify: "Checking ball trajectories…",
   assemble: "Assembling reel…",
 };
@@ -1364,6 +1366,7 @@ $("processBtn").addEventListener("click", () => {
   if (state.timestampsFile) fd.append("timestamps_file", state.timestampsFile);
   else fd.append("timestamps", $("timestamps").value);
   if (marks.length) fd.append("manual_tags", "1");
+  fd.append("match_players", $("matchPlayers").checked ? "1" : "0");
   state.kept.clear(); state.denied.clear(); state.unavailable.clear(); state.confirmedIndices.clear(); state.scorerOverride.clear();
   runJob(postForm("/api/upload", fd));
 });
@@ -1406,6 +1409,7 @@ $("autoLabelBtn").addEventListener("click", async () => {
   appendSelectedVideos(fd);
   appendRimBoxes(fd, videos);
   fd.append("attempts", $("includeAttempts").checked ? "1" : "0");
+  fd.append("match_players", $("matchPlayers").checked ? "1" : "0");
   state.kept.clear(); state.denied.clear(); state.unavailable.clear(); state.confirmedIndices.clear(); state.scorerOverride.clear();
   runJob(postForm("/api/autolabel", fd));
 });
@@ -1556,7 +1560,25 @@ function refreshConfirmBtn() {
   $("confirmBtn").disabled = state.kept.size === 0 && state.unavailable.size === 0 && state.denied.size === 0;
 }
 
+function releaseVideo(video) {
+  video.pause();
+  video.removeAttribute("src");
+  video.load(); // Cancel pending fetch/play and release the decoder, even after a rapid skip.
+}
+
+function releaseGridVideos() {
+  document.querySelectorAll(".clip video[src]").forEach(releaseVideo);
+}
+
+function playClipCard(video, src) {
+  releaseGridVideos();
+  video.src = src;
+  video.load();
+  video.play().catch(() => {}); // A subsequent click/skip may intentionally abort play.
+}
+
 function renderClips(clips, confirmed, unavailable) {
+  releaseGridVideos();
   unavailable = unavailable || [];
   const visibleClips = filterShotReview(clips, $("shotReviewFilter").value);
   lastClips = visibleClips;
@@ -1598,6 +1620,7 @@ let draggedReelCard = null;
 function renderReelOrder(confirmed) {
   const panel = $("reelOrderPanel"), queue = $("reelOrder");
   panel.classList.toggle("hidden", confirmed.length === 0);
+  queue.querySelectorAll("video[src]").forEach(releaseVideo);
   queue.replaceChildren();
   for (const clip of confirmed) {
     const card = clipCard(clip, "confirmed");
@@ -1686,8 +1709,19 @@ function clipCard(clip, kind) {
   }
 
   el.innerHTML =
-    `<video src="${clip.src}" controls preload="metadata"></video>` +
+    `<video controls preload="none" aria-label="${escapeHTML(clip.name)}"></video>` +
+    `<button class="playClipBtn" type="button">Play clip</button>` +
     `<div class="body"><div class="title">${badge}${shotBadge}${boundaryBadge}${highlightBadge}${clip.name}</div>${actions}</div>`;
+
+  const video = el.querySelector("video");
+  const playButton = el.querySelector(".playClipBtn");
+  playButton.addEventListener("click", () => playClipCard(video, clip.src));
+  video.addEventListener("click", () => {
+    if (!video.hasAttribute("src")) playClipCard(video, clip.src);
+  });
+  video.addEventListener("error", () => {
+    playButton.textContent = "Playback failed — retry clip";
+  });
 
   if (kind === "review") {
     el.querySelector(".keepBtn").addEventListener("click", () => markClip(clip.index, el, "keep"));
@@ -1719,6 +1753,7 @@ function markClip(index, el, choice) {
 
 function renderReel(reel) {
   const sec = $("reelSection"), wrap = $("reelWrap");
+  wrap.querySelectorAll("video").forEach(releaseVideo);
   if (!reel) { sec.classList.add("hidden"); return; }
   sec.classList.remove("hidden");
   // cache-bust so a re-assembled reel reloads
@@ -1835,8 +1870,9 @@ function renderReviewClip() {
   const clip = reviewClips[reviewIdx];
   if (!clip) return;
   const vid = $("reviewVideo");
+  releaseVideo(vid);
   vid.src = clip.src;
-  vid.currentTime = 0;
+  vid.load();
   vid.play().catch(() => {});  // autoplay may be blocked; ignore
   $("reviewHeader").textContent =
     `Clip ${reviewIdx + 1} / ${reviewClips.length} — kept: ${state.kept.size} · unavailable: ${state.unavailable.size}`;
@@ -1845,6 +1881,7 @@ function renderReviewClip() {
 }
 
 function openReview() {
+  releaseGridVideos();
   // The REVIEW clips are the non-confirmed ones captured at last render.
   reviewClips = lastClips.slice();
   if (!reviewClips.length) return;
@@ -1863,9 +1900,7 @@ function reviewGo(idx) {
 
 function exitReview() {
   const vid = $("reviewVideo");
-  vid.pause();
-  vid.removeAttribute("src");
-  vid.load();
+  releaseVideo(vid);
   $("reviewMode").classList.add("hidden");
   // Re-render the grid so kept/denied/unavailable marks show.
   if (lastSnapshot) render(lastSnapshot);

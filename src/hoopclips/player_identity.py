@@ -213,7 +213,7 @@ def _draw_red_box(image: Path, box: dict[str, Any], out: Path) -> None:
         raise PlayerIdentityError(f"could not render player suggestion: {proc.stderr[-200:]}")
 
 
-def suggest_for_clips(video: Path, workdir: Path, profile_dir: Path) -> dict[str, Any]:
+def suggest_for_clips(video: Path, workdir: Path, profile_dir: Path, *, progress_cb=None) -> dict[str, Any]:
     """Match a profile near every event in clips.json and render red-box suggestions."""
     video, workdir, profile_dir = Path(video), Path(workdir), Path(profile_dir)
     if not video.is_file():
@@ -228,6 +228,8 @@ def suggest_for_clips(video: Path, workdir: Path, profile_dir: Path) -> dict[str
     tagged_dir = workdir / "player_matches" / "tagged"
     duration = ffmpeg.probe_duration(video)
     results: list[dict[str, Any]] = []
+    report = progress_cb or (lambda *_: None)
+    report("appearance", 0.0)
     for clip in clips:
         index = int(clip["index"])
         event_time = float(clip["t"])
@@ -246,6 +248,7 @@ def suggest_for_clips(video: Path, workdir: Path, profile_dir: Path) -> dict[str
                 "ranking": ranking[:5],
                 **assessment,
             })
+            report("appearance", (len(results) + len(samples) / len(FRAME_OFFSETS)) / max(1, len(clips)))
         samples.sort(
             key=lambda row: (
                 row["verdict"] != "confident",
@@ -278,4 +281,5 @@ def suggest_for_clips(video: Path, workdir: Path, profile_dir: Path) -> dict[str
     }
     out = workdir / MATCH_FILENAME
     out.write_text(json.dumps(payload, indent=2) + "\n")
+    report("appearance", 1.0)
     return payload

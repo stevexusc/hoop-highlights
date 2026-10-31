@@ -83,7 +83,14 @@ def test_suggest_for_clips_writes_reviewable_red_box_manifest(
 
     monkeypatch.setattr(player_identity, "_draw_red_box", draw)
 
-    payload = player_identity.suggest_for_clips(video, workdir, profile_dir)
+    progress = []
+    payload = player_identity.suggest_for_clips(
+        video, workdir, profile_dir, progress_cb=lambda *args: progress.append(args)
+    )
+    assert progress[0] == ("appearance", 0.0)
+    assert progress[-1] == ("appearance", 1.0)
+    assert len(progress) == len(player_identity.FRAME_OFFSETS) + 2
+    assert [fraction for _, fraction in progress] == sorted(fraction for _, fraction in progress)
 
     assert payload["clips"][0]["verdict"] == "confident"
     assert payload["clips"][0]["tagged"] == "player_matches/tagged/clip_001_player1.jpg"

@@ -706,7 +706,7 @@ def _opening_groups(parts: dict[str, dict], rims: list[list[str]]) -> list[list[
     return result
 
 
-def _auto_tag_player1(state: AppState, video_path: Path, log: list[str]) -> int:
+def _auto_tag_player1(state: AppState, video_path: Path, log: list[str], progress_cb=None) -> int:
     """Render appearance suggestions without assigning a shot or assist role."""
     profile = state.player_profile
     if profile is None:
@@ -723,7 +723,8 @@ def _auto_tag_player1(state: AppState, video_path: Path, log: list[str]) -> int:
         log.append("Player 1: generating review suggestions from the learned profile")
     try:
         payload = _capture(
-            log, pipeline.match_primary_player, video_path, state.workdir, profile
+            log, pipeline.match_primary_player, video_path, state.workdir, profile,
+            progress_cb=progress_cb,
         )
     except pipeline.PipelineError as exc:
         log.append(f"Player 1 auto-tag: skipped ({exc})")
@@ -748,6 +749,7 @@ def _run_detect_pipeline(
     log: list[str] | None = None,
     progress_cb: Callable[[str, float], None] | None = None,
     detected_events: list | None = None,
+    match_players: bool = False,
     **detect_options,
 ) -> list[str]:
     """Detect and cut an already-saved video with *detector_name*.
@@ -769,7 +771,10 @@ def _run_detect_pipeline(
     log.append(f"detected {len(events)} candidate event(s)")
     clips = _capture(log, pipeline.cut, video_path, state.workdir, progress_cb=progress_cb)
     log.append(f"cut {len(clips)} clip(s)")
-    _auto_tag_player1(state, video_path, log)
+    if match_players:
+        _auto_tag_player1(state, video_path, log, progress_cb=progress_cb)
+    else:
+        log.append("Appearance matching skipped (optional)")
     return events
 
 
@@ -981,7 +986,8 @@ class Handler(BaseHTTPRequestHandler):
             and manual_tags_part["content"].decode("utf-8", "replace").strip() == "1"
         )
         self._spawn_pipeline_worker(
-            video_paths, "manual", timestamps=timestamps_path, manual_tags=manual_tags
+            video_paths, "manual", timestamps=timestamps_path, manual_tags=manual_tags,
+            match_players=parts.get("match_players", {}).get("content", b"").strip() == b"1",
         )
         self._send_json({"started": True})
 
@@ -1028,6 +1034,7 @@ class Handler(BaseHTTPRequestHandler):
         self._spawn_pipeline_worker(
             video_paths, "rim", rim_specs=rim_specs, opening_specs=opening_specs, verify=False,
             passthrough=not include_attempts,
+            match_players=parts.get("match_players", {}).get("content", b"").strip() == b"1",
         )
         self._send_json({"started": True})
 
@@ -1259,6 +1266,7 @@ class Handler(BaseHTTPRequestHandler):
         """
         state = self.state
         manual_tags = bool(detect_options.pop("manual_tags", False))
+        match_players = bool(detect_options.pop("match_players", False))
 
         def body() -> tuple[dict, list[str]]:
             log: list[str] = []
@@ -1285,7 +1293,7 @@ class Handler(BaseHTTPRequestHandler):
                 )
             events = _run_detect_pipeline(
                 state, video_path, detector_name, log=log, progress_cb=cb,
-                detected_events=detected_events, **detect_options,
+                detected_events=detected_events, match_players=match_players, **detect_options,
             )
             if detector_name == "manual" and manual_tags:
                 count = manual_benchmarks.record_manual_tags(state.workdir, video_paths, events)

@@ -724,10 +724,10 @@ def associate(video: Path, workdir: Path) -> dict:
     return payload
 
 
-def match_primary_player(video: Path, workdir: Path, profile: Path) -> dict:
+def match_primary_player(video: Path, workdir: Path, profile: Path, *, progress_cb=None) -> dict:
     """Create review-first Player 1 suggestions for every cut candidate clip."""
     try:
-        payload = player_identity.suggest_for_clips(video, workdir, profile)
+        payload = player_identity.suggest_for_clips(video, workdir, profile, progress_cb=progress_cb)
     except (player_identity.PlayerIdentityError, ffmpeg.FFmpegError) as exc:
         raise PipelineError(str(exc)) from exc
     confident = sum(1 for clip in payload["clips"] if clip["verdict"] == "confident")

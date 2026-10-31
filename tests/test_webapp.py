@@ -655,6 +655,20 @@ def test_rim_spec_groups_include_optional_second_hoop(tmp_path, monkeypatch):
     ]]
 
 
+def test_appearance_matching_is_opt_in(tmp_path, monkeypatch):
+    state = server.AppState(workdir=tmp_path)
+    calls = []
+    monkeypatch.setattr(server.pipeline, "cut", lambda *a, **k: [])
+    monkeypatch.setattr(server, "_auto_tag_player1", lambda *a, **k: calls.append(k))
+    video = tmp_path / "game.mp4"
+    progress = lambda *a: None
+    server._run_detect_pipeline(state, video, "manual", detected_events=[], progress_cb=progress)
+    assert calls == []
+    server._run_detect_pipeline(state, video, "manual", detected_events=[],
+                                match_players=True, progress_cb=progress)
+    assert calls == [{"progress_cb": progress}]
+
+
 def test_player1_matcher_suggests_but_does_not_assign_an_action(tmp_path, monkeypatch):
     profile = tmp_path / "profile"
     profile.mkdir()
@@ -796,6 +810,11 @@ def test_full_flow_upload_confirm_assemble(live_server, players_video):
     }
     assert snap["clips"] == []
     assert len(snap["unavailable"]) == 1 and snap["unavailable"][0]["index"] == 2
+    # Saving moves files; the returned URLs must still support browser playback/seek.
+    for bucket in ("confirmed", "unavailable"):
+        response = client.get(snap[bucket][0]["src"], headers={"Range": "bytes=0-99"})
+        assert response.status == HTTPStatus.PARTIAL_CONTENT
+        assert len(response.read()) == 100
 
     # assemble the reel (async) and confirm it streams
     body, content_type = _multipart([])  # assemble takes no upload — empty multipart body

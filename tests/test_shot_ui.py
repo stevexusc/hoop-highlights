@@ -32,6 +32,61 @@ def test_complete_ui_script_parses():
     assert "parsed" in run_js("new Function(" + json.dumps(script) + "); print('parsed');")
 
 
+def test_grid_video_loading_is_bounded_and_releases_previous_player():
+    helpers = "\n".join(function_text(n) for n in (
+        "releaseVideo", "releaseGridVideos", "playClipCard"))
+    output = run_js("""
+        const videos = Array.from({length:715}, () => ({
+          src:'', pauses:0, loads:0,
+          pause(){this.pauses++;}, removeAttribute(){this.src='';},
+          load(){this.loads++;}, play(){return Promise.resolve();}
+        }));
+        const document = {querySelectorAll: () => videos.filter(v => v.src)};
+    """ + helpers + """
+        for (let i=0; i<715; i++) playClipCard(videos[i], '/clip/'+i);
+        print(JSON.stringify({active:videos.filter(v=>v.src).length,
+          firstReleased:videos[0].pauses, last:videos[714].src}));
+        releaseGridVideos();
+        print(videos.filter(v=>v.src).length);
+    """)
+    lines = output.strip().splitlines()
+    assert json.loads(lines[0]) == {"active": 1, "firstReleased": 1, "last": "/clip/714"}
+    assert lines[1] == "0"
+    card = function_text("clipCard")
+    assert '<video src=' not in card
+    assert 'preload="none"' in card
+    assert "releaseGridVideos();" in function_text("renderClips")
+
+
+def test_rapid_arrow_skips_release_video_without_review_decisions():
+    helpers = "\n".join(function_text(n) for n in (
+        "releaseVideo", "renderReviewClip", "reviewGo"))
+    output = run_js("""
+        const state={kept:new Set(), unavailable:new Set(), denied:new Set()};
+        const reviewClips=Array.from({length:20}, (_,i)=>({src:'/clip/'+i}));
+        let reviewIdx=0, releases=0;
+        const video={src:'old',pause(){},removeAttribute(){this.src='';releases++;},
+          load(){},play(){return Promise.reject(new Error('interrupted'));}};
+        const $ = id => id==='reviewVideo' ? video : {};
+        function renderPlayerSelector(){} function updateReviewState(){}
+        function exitReview(){releaseVideo(video);}
+    """ + helpers + """
+        for(let i=1;i<20;i++) reviewGo(i);
+        print(JSON.stringify({src:video.src,releases,kept:state.kept.size,
+          unavailable:state.unavailable.size,denied:state.denied.size}));
+        reviewGo(20);
+        print(video.src==='');
+    """)
+    lines = output.strip().splitlines()
+    assert json.loads(lines[0]) == {"src": "/clip/19", "releases": 19,
+                                  "kept": 0, "unavailable": 0, "denied": 0}
+    assert lines[1] == "true"
+    source = HTML.read_text()
+    arrow = source.split('e.key === "ArrowRight"')[1].split('} else')[0]
+    assert "reviewGo(reviewIdx + 1)" in arrow
+    assert "state." not in arrow
+
+
 def test_editing_part_two_does_not_overwrite_part_one():
     helpers = "\n".join(function_text(n) for n in ("clampBox", "setRimBox", "setRimBoxAlt"))
     output = run_js("""
